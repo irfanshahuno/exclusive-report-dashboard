@@ -310,8 +310,8 @@ with up_col:
                                          help="HIS Referral report for referrals to Lifecare and other hospitals.")
             f_reg = st.file_uploader("4 · Registration List (optional)", type=["xlsx", "xls"],
                                      help="HIS Registration List. Adds free follow-up visits (no bill) as F balls so the patient count matches reception.")
-            f_rx = st.file_uploader("5 · Pharmacy Rx Match Excel (optional)", type=["xlsx"],
-                                    help="Rx_Match_DD-MM-YYYY.xlsx: pharmacy capture by doctor (target 100%).")
+            f_rx = st.file_uploader("5 · Pharmacy claims report (optional)", type=["xlsx", "xls"],
+                                    help="Excellent Pharmacy claims report (RxId, VisitID …) or the older Rx_Match Excel. Matched to EMC patients by VisitID.")
             go = st.form_submit_button("Process reports", type="primary")
         if go:
             if not f_proc and report_bytes is None:
@@ -328,7 +328,7 @@ with up_col:
                     if f_reg:
                         L.read_registration(f_reg.getvalue(), f_reg.name)
                     if f_rx:
-                        L.read_rxmatch(f_rx.getvalue(), f_rx.name)
+                        L.read_pharmacy_any(f_rx.getvalue(), f_rx.name)
                 except Exception as e:  # noqa: BLE001
                     st.error(f"Could not read the files. {e}")
                 else:
@@ -359,7 +359,7 @@ with up_col:
             if reg_file:
                 have.append(f"Registration List: {reg_file[1]}")
             if rx_file:
-                have.append(f"Rx Match: {rx_file[1]}")
+                have.append(f"Pharmacy: {rx_file[1]}")
             st.caption("Saved now: " + " · ".join(have) + ". Add only what is new; a new ProcedureDetails report starts a new day.")
 with chk_col:
     if hasattr(st, "segmented_control"):
@@ -376,7 +376,7 @@ if report_bytes is not None:
         if reg_file:
             regs = L.read_registration(reg_file[0], reg_file[1])
         if rx_file:
-            rx = L.read_rxmatch(rx_file[0], rx_file[1])
+            rx = L.read_pharmacy_any(rx_file[0], rx_file[1])
     except Exception as e:  # noqa: BLE001
         st.error(f'Could not read the saved reports. {e}')
         lines = None
@@ -450,6 +450,16 @@ if len(dates) > 1:
     elif day_pick != "All days":
         visits = [v for v in visits if v["date"] == day_pick]
         dates = [day_pick]
+# pharmacy claims report: match to the EMC visits now on screen (EMC doctors only)
+rx_note = ""
+if rx and "claims" in rx:
+    _claims = rx["claims"]
+    rx = L.pharmacy_capture(visits, _claims, regs, dates)
+    if not rx["days"]:
+        rx_note = f"The pharmacy report is for {rx['date']}. Pick that day to see pharmacy capture."
+        rx = None
+    elif not regs:
+        rx_note = "Upload the Registration List too: the pharmacy VisitID is matched through it (without it only card numbers match)."
 ddf, idf, itdf, strips = L.summarize(visits, L.PACE[check])
 meta = f"Date {', '.join(dates)} · {len(visits)} patients · file {report_meta['name']} · uploaded {report_meta['uploaded_at']}"
 clinic = ddf[ddf["Doctor"] == "Clinic"].iloc[0]
@@ -730,6 +740,9 @@ def rx_line_html(doctor):
     fill = r["filled"] / r["patients"]
     given = r["given"] / r["presc"] if r["presc"] else 0
     cls = "rxok" if fill >= RX_TARGET else "rxbad"
+    if rx.get("mode") == "claims":
+        return (f'<div class="rxline {cls}">💊 Pharmacy: <b>{int(r["filled"])} / {int(r["patients"])} insured patients filled ({fill:.0%})</b>'
+                f' · {int(r["patients"] - r["filled"])} lost · sold AED {r["payer"] + r["pat"]:,.0f}</div>')
     return (f'<div class="rxline {cls}">💊 Pharmacy: <b>{int(r["filled"])} / {int(r["patients"])} filled ({fill:.0%})</b>'
             f' · meds given {given:.0%} · <b>{int(r["missed"])}</b> missed · {int(r["patients"] - r["filled"])} patients lost</div>')
 
@@ -842,8 +855,10 @@ if rx and rx["totals"]["PATIENTS WITH RX"]:
     rx_kpi = (f'<div class="kpi"><div class="lbl">Pharmacy capture</div><div class="val">{int(_t["FILLED AT PHARMACY"])} '
               f'<small>/ {int(_t["PATIENTS WITH RX"])} · {_fill:.0%}</small></div>'
               f'<div class="sub"><span class="hl">Sold AED {rx["emc_value"]:,.0f}</span> on {rx["emc_rx"]} EMC Rx · insurance AED {rx["emc_payer"]:,.0f}</div>'
-              f'<div class="sub"><span class="hl warn">Meds given {_given:.0%}</span> · missed ≈ AED {_t["MISSED VALUE"]:,.0f}</div>'
-              f'<span class="gapline {"gg" if _fill >= RX_TARGET else "gb"}">{_lost} lost · target 100%</span></div>')
+              + (f'<div class="sub">insured EMC patients · {len(rx["late"])} Rx for earlier visits · {len(rx["not_emc"])} not EMC</div>'
+                 if rx.get("mode") == "claims" else
+                 f'<div class="sub"><span class="hl warn">Meds given {_given:.0%}</span> · missed ≈ AED {_t["MISSED VALUE"]:,.0f}</div>')
+              + f'<span class="gapline {"gg" if _fill >= RX_TARGET else "gb"}">{_lost} lost · target 100%</span></div>')
 else:
     rx_kpi = ""
 rv_txt, rv_ok = gap(clinic["Runs"], clinic["Runs target (day)"])
@@ -1217,9 +1232,54 @@ with tab_mtd:
 
 # ---------------------------------------------------------------- pharmacy
 with tab_rx:
+    if rx_note:
+        st.info(rx_note)
     if not rx:
-        st.markdown('<div class="empty"><b>No Rx Match file</b> Upload the pharmacy Rx_Match Excel (file 5) to see how many '
-                    'prescriptions were filled at our pharmacy, by doctor.</div>', unsafe_allow_html=True)
+        st.markdown('<div class="empty"><b>No pharmacy report</b> Upload the Excellent Pharmacy claims report (file 5) with the Registration List '
+                    'to see how many EMC patients filled at our pharmacy, by doctor.</div>', unsafe_allow_html=True)
+    elif rx.get("mode") == "claims":
+        st.markdown(f'<div class="note">{E(rx["date"])} · Excellent Pharmacy claims matched to EMC visits by VisitID (Registration List), card no as backup · '
+                    'EMC doctors only · insured patients (cash pharmacy sales are not in this report) · target 100%.</div>', unsafe_allow_html=True)
+
+        def rxc_rows(rows, label):
+            body = ""
+            tot = {"patients": 0, "filled": 0, "rx": 0, "given": 0, "payer": 0.0, "pat": 0.0}
+            for r in sorted(rows, key=lambda r: r["filled"] / r["patients"] if r["patients"] else 0):
+                for k_ in tot:
+                    tot[k_] += r[k_]
+                fill = r["filled"] / r["patients"] if r["patients"] else 0
+                col = "#1E7A45" if fill >= RX_TARGET else "#B3261E"
+                body += (f'<tr><td>{E(r.get("doctor") or r["name"])}</td><td>{int(r["patients"])}</td><td>{int(r["filled"])}</td>'
+                         f'<td><b style="color:{col}">{fill:.0%}</b></td><td>{int(r["patients"] - r["filled"])}</td><td>{int(r["rx"])}</td>'
+                         f'<td>{int(r["given"])}</td><td>{r["payer"]:,.2f}</td><td>{r["pat"]:,.2f}</td><td><b>{r["payer"] + r["pat"]:,.2f}</b></td></tr>')
+            f_ = tot["filled"] / tot["patients"] if tot["patients"] else 0
+            body += (f'<tr style="font-weight:700;background:var(--soft)"><td>Total</td><td>{tot["patients"]}</td><td>{tot["filled"]}</td><td>{f_:.0%}</td>'
+                     f'<td>{tot["patients"] - tot["filled"]}</td><td>{tot["rx"]}</td><td>{int(tot["given"])}</td><td>{tot["payer"]:,.2f}</td>'
+                     f'<td>{tot["pat"]:,.2f}</td><td>{tot["payer"] + tot["pat"]:,.2f}</td></tr>')
+            return (f'<table class="tbl"><thead><tr><th>{label}</th><th>Insured patients</th><th>Filled here</th><th>Fill %</th><th>Lost</th>'
+                    f'<th>Rx</th><th>Medicines</th><th>Insurance AED</th><th>Copay AED</th><th>Total AED</th></tr></thead><tbody>{body}</tbody></table>')
+        st.markdown('<div class="sec">By doctor</div>' + rxc_rows(rx["doctors"], "Doctor"), unsafe_allow_html=True)
+        st.markdown('<div class="sec">By insurer</div>' + rxc_rows(rx["insurers"], "Insurer"), unsafe_allow_html=True)
+        if rx["lost"]:
+            st.markdown(f'<div class="sec">Lost – insured patients with no pharmacy claim ({len(rx["lost"])})</div>', unsafe_allow_html=True)
+            st.dataframe(pd.DataFrame(rx["lost"]).rename(columns={"doctor": "Doctor", "insurance": "Insurance", "emr": "EMR", "date": "Date"})
+                         .sort_values(["Doctor", "Insurance"]), hide_index=True, width="stretch")
+        if rx["late"]:
+            _lt = pd.DataFrame(rx["late"])
+            _g = _lt.groupby("visit_date").agg(Rx=("rx", "count"), Insurance=("payer", "sum"), Copay=("pat", "sum")).reset_index().rename(columns={"visit_date": "Visit date"})
+            st.markdown(f'<div class="sec">Filled now for earlier EMC visits ({len(rx["late"])} Rx · AED {(_lt["payer"] + _lt["pat"]).sum():,.2f})</div>'
+                        '<div class="note">Counted in pharmacy sales, not in today\'s capture.</div>', unsafe_allow_html=True)
+            st.dataframe(_g.round(2), hide_index=True, width="stretch")
+        if rx["unmatched"]:
+            st.markdown(f'<div class="sec">EMC doctor but no matching visit ({len(rx["unmatched"])})</div>', unsafe_allow_html=True)
+            st.dataframe(pd.DataFrame(rx["unmatched"])[["rx", "patient", "doctor_raw", "insurance", "visit_id", "payer", "pat"]]
+                         .rename(columns={"rx": "Rx", "patient": "Patient", "doctor_raw": "Doctor", "insurance": "Insurance", "visit_id": "VisitID",
+                                          "payer": "Insurance AED", "pat": "Copay AED"}), hide_index=True, width="stretch")
+        if rx["not_emc"]:
+            _ne = pd.DataFrame(rx["not_emc"])
+            _g = _ne.groupby("doctor_raw").agg(Rx=("rx", "count"), Insurance=("payer", "sum"), Copay=("pat", "sum")).reset_index().rename(columns={"doctor_raw": "Doctor"})
+            st.markdown(f'<div class="sec">Not EMC doctors – not counted ({len(rx["not_emc"])} Rx)</div>', unsafe_allow_html=True)
+            st.dataframe(_g.round(2), hide_index=True, width="stretch")
     else:
         st.markdown(f'<div class="note">{E(rx["date"])} · EMC Cortex prescriptions vs Excellent Pharmacy dispensing · '
                     'target: every prescription filled at our pharmacy (100%).</div>', unsafe_allow_html=True)
@@ -1568,8 +1628,10 @@ def build_excel(only=None):
         wm.freeze_panes = "B6"
     if rx and (not only or rx_for(only)):
         wp = wb.create_sheet("Pharmacy"); wp.sheet_view.showGridLines = False
-        pcols = ["Doctor / insurer", "Patients with Rx", "Filled", "Fill %", "Lost", "Meds prescribed", "Meds given", "Given %", "Missed lines"]
-        banner(wp, 1, "Pharmacy capture (target 100%)", len(pcols), f"{rx['date']}  ·  EMC Cortex prescriptions vs Excellent Pharmacy")
+        _cm = rx.get("mode") == "claims"
+        pcols = (["Doctor / insurer", "Insured patients", "Filled here", "Fill %", "Lost", "Rx", "Medicines", "Insurance AED", "Total AED"] if _cm else
+                 ["Doctor / insurer", "Patients with Rx", "Filled", "Fill %", "Lost", "Meds prescribed", "Meds given", "Given %", "Missed lines"])
+        banner(wp, 1, "Pharmacy capture (target 100%)", len(pcols), f"{rx['date']}  ·  " + ("Excellent Pharmacy claims matched to EMC visits" if rx.get("mode") == "claims" else "EMC Cortex prescriptions vs Excellent Pharmacy"))
         r = 4
         _sets = ((("Your pharmacy capture", [x for x in rx["doctors"] if x["doctor"] == only]),) if only
                  else (("By doctor", rx["doctors"]), ("By insurer", rx["insurers"])))
@@ -1583,9 +1645,13 @@ def build_excel(only=None):
                 body_cell(wp, r, 2, int(row["patients"])); body_cell(wp, r, 3, int(row["filled"]))
                 body_cell(wp, r, 4, fpct, "0%", bold=True, color="1E7A45" if ok else "B3261E", bg="E2F3E8" if ok else "FBE4E1")
                 body_cell(wp, r, 5, int(row["patients"] - row["filled"]), color="B3261E")
-                body_cell(wp, r, 6, int(row["presc"])); body_cell(wp, r, 7, int(row["given"]))
-                body_cell(wp, r, 8, row["given"] / row["presc"] if row["presc"] else 0, "0%")
-                body_cell(wp, r, 9, int(row["missed"]), bold=True)
+                if _cm:
+                    body_cell(wp, r, 6, int(row["rx"])); body_cell(wp, r, 7, int(row["given"]))
+                    body_cell(wp, r, 8, round(row["payer"], 2), "#,##0.00"); body_cell(wp, r, 9, round(row["payer"] + row["pat"], 2), "#,##0.00", bold=True)
+                else:
+                    body_cell(wp, r, 6, int(row["presc"])); body_cell(wp, r, 7, int(row["given"]))
+                    body_cell(wp, r, 8, row["given"] / row["presc"] if row["presc"] else 0, "0%")
+                    body_cell(wp, r, 9, int(row["missed"]), bold=True)
                 r += 1
             r += 1
         for i, w in enumerate([26, 15, 9, 9, 8, 15, 12, 10, 12], 1):
@@ -1770,7 +1836,8 @@ def _email_html(only=None, safe=False):
                + (kpi("Pharmacy capture", int(rx["totals"]["FILLED AT PHARMACY"]),
                       f'/ {int(rx["totals"]["PATIENTS WITH RX"])} · {rx["totals"]["FILLED AT PHARMACY"] / rx["totals"]["PATIENTS WITH RX"]:.0%}',
                       f'<b style="background:#E3F1E9;color:#17553A;">&nbsp;Sold AED {rx["emc_value"]:,.0f}&nbsp;</b> on {rx["emc_rx"]} EMC Rx · insurance AED {rx["emc_payer"]:,.0f}<br>'
-                      f'<b style="background:#FBE4E1;color:#8E1F18;">&nbsp;Meds given {rx["totals"]["MEDICINES GIVEN"] / max(rx["totals"]["MEDICINES PRESCRIBED"], 1):.0%}&nbsp;</b> · missed ≈ AED {rx["totals"]["MISSED VALUE"]:,.0f}',
+                      + (f'insured EMC patients · {len(rx["late"])} Rx for earlier visits · {len(rx["not_emc"])} not EMC' if rx.get("mode") == "claims" else
+                       f'<b style="background:#FBE4E1;color:#8E1F18;">&nbsp;Meds given {rx["totals"]["MEDICINES GIVEN"] / max(rx["totals"]["MEDICINES PRESCRIBED"], 1):.0%}&nbsp;</b> · missed ≈ AED {rx["totals"]["MISSED VALUE"]:,.0f}'),
                       gap_pill(rx["totals"]["FILLED AT PHARMACY"], rx["totals"]["PATIENTS WITH RX"]))
                   if rx and rx["totals"]["PATIENTS WITH RX"] else
                   kpi("Runs per ball", f'{clinic["Runs"] / max(clinic["Balls"], 1):,.0f}', "AED", "Insurance money per patient"))
@@ -2011,8 +2078,9 @@ def _email_html(only=None, safe=False):
             + ((lambda r: (f'<table {T} width="100%" style="margin-top:8px;"><tr><td bgcolor="{"#E2F3E8" if r["filled"] >= r["patients"] else "#FBE4E1"}" '
                            f'style="background:{"#E2F3E8" if r["filled"] >= r["patients"] else "#FBE4E1"};color:{"#17553A" if r["filled"] >= r["patients"] else "#8E1F18"};'
                            f'border-radius:10px;padding:8px 10px;font-size:12.5px;">Pharmacy: <b>{int(r["filled"])} / {int(r["patients"])} filled '
-                           f'({r["filled"] / r["patients"]:.0%})</b> · meds given {r["given"] / max(r["presc"], 1):.0%} · <b>{int(r["missed"])}</b> missed · '
-                           f'{int(r["patients"] - r["filled"])} patients lost</td></tr></table>') if r and r["patients"] and not safe else "")(rx_for(key)))
+                           f'({r["filled"] / r["patients"]:.0%})</b> · '
+                           + (f'sold AED {r["payer"] + r["pat"]:,.0f} · ' if rx.get("mode") == "claims" else f'meds given {r["given"] / max(r["presc"], 1):.0%} · <b>{int(r["missed"])}</b> missed · ')
+                           + f'{int(r["patients"] - r["filled"])} patients lost</td></tr></table>') if r and r["patients"] and not safe else "")(rx_for(key)))
             + (f'<div style="font-size:12.5px;color:{MUT};padding-top:6px;">{month_doc_line(key)}</div>' if (MONTH and not MULTI and not safe and month_doc_line(key)) else "")
             + ("" if safe else f'<div style="font-size:13px;color:{MUT};padding-top:8px;">{fmt(d["Runs"] / max(d["Balls"], 1))} AED per ball</div>')
             + '</td></tr></table></td></tr>')
