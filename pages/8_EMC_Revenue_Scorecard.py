@@ -113,6 +113,8 @@ h1,h2,h3{font-family:'Barlow Semi Condensed', 'Arial Narrow', sans-serif !import
 .kpi .amtbox .big{font-family:'Barlow Semi Condensed',sans-serif; font-size:34px; font-weight:700; color:#17553A; line-height:1.05;}
 .kpi .amtbox .big small{font-size:15px; font-weight:600;}
 .kpi .amtbox .sm{font-size:12px; color:#2E5E45;}
+.nc{display:inline-block; font-weight:700; padding:0 6px; border-radius:6px; background:#EEF1EF; color:var(--ink); white-space:nowrap;}
+.nc.g{background:#E3F1E9; color:#17553A;} .nc.r{background:#FBE4E1; color:#8E1F18;} .nc.b{background:#E6EEFB; color:#1F4E9C;}
 .rxline{margin:8px 0 2px; padding:7px 10px; border-radius:10px; font-size:12.5px;}
 .rxline.rxbad{background:#FBE4E1; color:#8E1F18;} .rxline.rxok{background:#E2F3E8; color:#17553A;}
 .empty b{display:inline !important; font:inherit !important; font-weight:700 !important; color:#18211C !important;}
@@ -756,8 +758,8 @@ def rx_line_html(doctor):
         return (f'<div class="rxbox"><div class="amt"><b>AED {r["payer"]:,.0f}</b><span>💊 Pharmacy · insurance</span></div>'
                 f'<div class="{"ok" if fill >= RX_TARGET else "bad"}"><b>{int(r["filled"])}/{int(r["patients"])} · {fill:.0%}</b><span>Filled here</span></div>'
                 f'<div class="{"ok" if not lost else "bad"}"><b>{lost}</b><span>Not filled / pending</span></div></div>'
-                f'<div class="made" style="margin-top:2px">{r["patients"] + r.get("cash", 0) + r.get("fu", 0)} visits = {r["patients"]} insured '
-                f'({int(r["filled"])} filled + {lost} not filled) + {r.get("cash", 0)} cash + {r.get("fu", 0)} free follow-ups</div>')
+                f'<div class="made" style="margin-top:4px;line-height:2"><span class="nc b">{r["patients"] + r.get("cash", 0) + r.get("fu", 0)} visits</span> = <span class="nc">{r["patients"]} insured</span> '
+                f'(<span class="nc g">{int(r["filled"])} filled</span> + <span class="nc r">{lost} not filled</span>) + <span class="nc">{r.get("cash", 0)} cash</span> + <span class="nc">{r.get("fu", 0)} free follow-ups</span></div>')
     return (f'<div class="rxline {cls}">💊 Pharmacy: <b>{int(r["filled"])} / {int(r["patients"])} filled ({fill:.0%})</b>'
             f' · meds given {given:.0%} · <b>{int(r["missed"])}</b> missed · {int(r["patients"] - r["filled"])} patients lost</div>')
 
@@ -872,8 +874,9 @@ if rx and rx["totals"]["PATIENTS WITH RX"]:
                   f'<div class="amtbox"><div class="big"><small>AED</small> {rx["emc_payer"]:,.0f}</div>'
                   f'<div class="sm">insurance share · {rx["emc_rx"]} Rx</div></div>'
                   f'<div class="val" style="font-size:26px;margin-top:8px;">{int(_t["FILLED AT PHARMACY"])} <small>/ {int(_t["PATIENTS WITH RX"])} insured filled · {_fill:.0%}</small></div>'
-                  f'<div class="sub"><b>{rx["visits_n"]} visits</b> = {int(_t["PATIENTS WITH RX"])} insured (<b>{int(_t["FILLED AT PHARMACY"])} filled</b> + <b style="color:#B3261E">{_lost} not filled / pending</b>)'
-                  f' + {rx["cash_n"]} cash + {rx["fu_n"]} free follow-ups</div>'
+                  f'<div class="sub" style="line-height:2"><span class="nc b">{rx["visits_n"]} visits</span> = <span class="nc">{int(_t["PATIENTS WITH RX"])} insured</span> '
+                  f'(<span class="nc g">{int(_t["FILLED AT PHARMACY"])} filled</span> + <span class="nc r">{_lost} not filled / pending</span>)'
+                  f' + <span class="nc">{rx["cash_n"]} cash</span> + <span class="nc">{rx["fu_n"]} free follow-ups</span></div>'
                   f'<div class="sub">Cash and follow-ups not checked (cash sales are not in the pharmacy report)'
                   + (f' · {len(rx["late"])} Rx for earlier visits' if rx["late"] else "") + (f' · {len(rx["not_emc"])} not EMC' if rx["not_emc"] else "") + '</div>'
                   f'<span class="gapline {"gg" if _fill >= RX_TARGET else "gb"}">{_lost} not filled · target 100%</span></div>')
@@ -1694,6 +1697,11 @@ fname = f"EMC_Scorecard_{dates[0] if dates else ''}_{check.replace(' ', '')}.xls
 # ---------------------------------------------------------------- email
 
 # ---------------------------------------------------------------- email (same look as the dashboard, inline styles for mail apps)
+def _nc(txt, kind=""):
+    bg, fg = {"g": ("#E3F1E9", "#17553A"), "r": ("#FBE4E1", "#8E1F18"), "b": ("#E6EEFB", "#1F4E9C")}.get(kind, ("#EEF1EF", "#18211C"))
+    return f'<b style="background:{bg};color:{fg};padding:1px 6px;border-radius:6px;white-space:nowrap;">{txt}</b>'
+
+
 def email_dashboard_html(only=None, safe=False):
     """safe=True: the doctor version - same layout, without revenue, targets in money, prices, pharmacy or ranking."""
     global HIDE_PRICES
@@ -1862,8 +1870,10 @@ def _email_html(only=None, safe=False):
                       f'insurance share · {rx["emc_rx"]} Rx<br>'
                       f'<b style="font-size:15px;color:{INK};">{int(rx["totals"]["FILLED AT PHARMACY"])} / {int(rx["totals"]["PATIENTS WITH RX"])} insured filled · '
                       f'{rx["totals"]["FILLED AT PHARMACY"] / rx["totals"]["PATIENTS WITH RX"]:.0%}</b><br>'
-                      f'<b>{rx["visits_n"]} visits</b> = {int(rx["totals"]["PATIENTS WITH RX"])} insured ({int(rx["totals"]["FILLED AT PHARMACY"])} filled + '
-                      f'{int(rx["totals"]["PATIENTS WITH RX"] - rx["totals"]["FILLED AT PHARMACY"])} not filled / pending) + {rx["cash_n"]} cash + {rx["fu_n"]} free follow-ups'
+                      f'<span style="line-height:2">{_nc(str(rx["visits_n"]) + " visits", "b")} = {_nc(str(int(rx["totals"]["PATIENTS WITH RX"])) + " insured")} '
+                      f'({_nc(str(int(rx["totals"]["FILLED AT PHARMACY"])) + " filled", "g")} + '
+                      f'{_nc(str(int(rx["totals"]["PATIENTS WITH RX"] - rx["totals"]["FILLED AT PHARMACY"])) + " not filled / pending", "r")}) + '
+                      f'{_nc(str(rx["cash_n"]) + " cash")} + {_nc(str(rx["fu_n"]) + " free follow-ups")}</span>'
                       + (f'<br>{len(rx["late"])} Rx for earlier visits' if rx["late"] else "") + (f' · {len(rx["not_emc"])} not EMC' if rx["not_emc"] else ""),
                       gap_pill(rx["totals"]["FILLED AT PHARMACY"], rx["totals"]["PATIENTS WITH RX"]))
                   if rx and rx["totals"]["PATIENTS WITH RX"] and rx.get("mode") == "claims" else
@@ -2119,8 +2129,9 @@ def _email_html(only=None, safe=False):
                            f'<td width="25%" bgcolor="{SOFT}" style="background:{SOFT};border-radius:10px;padding:8px 10px;">'
                            f'<div style="font:bold 20px Arial,sans-serif;color:{"#1E7A45" if r["filled"] >= r["patients"] else "#B3261E"};">{int(r["patients"] - r["filled"])}</div>'
                            f'<div style="font-size:10px;color:{MUT};letter-spacing:1px;text-transform:uppercase;">Not filled / pending</div></td></tr></table>'
-                           f'<div style="font-size:12px;color:{MUT};padding-top:2px;">{r["patients"] + r.get("cash", 0) + r.get("fu", 0)} visits = {r["patients"]} insured '
-                           f'({int(r["filled"])} filled + {int(r["patients"] - r["filled"])} not filled) + {r.get("cash", 0)} cash + {r.get("fu", 0)} free follow-ups</div>')
+                           f'<div style="font-size:12px;color:{MUT};padding-top:4px;line-height:2;">{_nc(str(r["patients"] + r.get("cash", 0) + r.get("fu", 0)) + " visits", "b")} = {_nc(str(r["patients"]) + " insured")} '
+                           f'({_nc(str(int(r["filled"])) + " filled", "g")} + {_nc(str(int(r["patients"] - r["filled"])) + " not filled", "r")}) + '
+                           f'{_nc(str(r.get("cash", 0)) + " cash")} + {_nc(str(r.get("fu", 0)) + " free follow-ups")}</div>')
                            if r and r["patients"] and not safe and rx.get("mode") == "claims" else
                            (f'<table {T} width="100%" style="margin-top:8px;"><tr><td bgcolor="{"#E2F3E8" if r["filled"] >= r["patients"] else "#FBE4E1"}" '
                            f'style="background:{"#E2F3E8" if r["filled"] >= r["patients"] else "#FBE4E1"};color:{"#17553A" if r["filled"] >= r["patients"] else "#8E1F18"};'
