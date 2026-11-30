@@ -575,8 +575,14 @@ def pharmacy_capture(visits, claims, regs, dates):
                 row["pat"] += sum(c["pat"] for c in cs)
         return list(rows.values())
     out["doctors"] = roll(lambda v: v["doctor"], lambda v: v["doctor"])
+    shown = [v for v in visits if v["date"] in days]
     for d in out["doctors"]:
         d["doctor"] = d["name"]
+        d["cash"] = sum(1 for v in shown if v["doctor"] == d["name"] and v.get("cash") and not v.get("fu"))
+        d["fu"] = sum(1 for v in shown if v["doctor"] == d["name"] and v.get("fu"))
+    out["visits_n"] = len(shown)
+    out["cash_n"] = sum(1 for v in shown if v.get("cash") and not v.get("fu"))
+    out["fu_n"] = sum(1 for v in shown if v.get("fu"))
     out["insurers"] = roll(lambda v: v["insurance"], lambda v: v["insurance"])
     for v in base:
         if (v.get("emr", ""), v["date"]) not in filled:
