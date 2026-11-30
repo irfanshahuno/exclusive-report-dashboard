@@ -557,7 +557,8 @@ def pharmacy_capture(visits, claims, regs, dates):
            "days": days, "doctors": [], "insurers": [], "top_presc": [], "top_missed": [], "lost": [],
            "late": late, "unmatched": unmatched, "not_emc": not_emc,
            "emc_rx": len(emc_claims), "emc_payer": sum(c["payer"] for c in emc_claims),
-           "emc_value": sum(c["payer"] + c["pat"] for c in emc_claims)}
+           "emc_value": sum(c["payer"] + c["pat"] for c in emc_claims),
+           "emc_copay": sum(c["pat"] for c in emc_claims)}
 
     def roll(keyf, namef):
         rows = {}
