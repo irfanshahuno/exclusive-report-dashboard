@@ -76,7 +76,7 @@ SHORT = {"85025": "CBC", "80061": "Lipid panel", "83036": "HbA1c", "82565": "Cre
          "82550": "CK", "84153": "PSA", "84436": "T4 total", "84439": "Free T4", "84481": "Free T3"}
 DOC_ALIAS = {"MDERSHADUL ALAM": "Dr. Ershadul Alam", "SYED BILAL HAIDER": "Dr. Syed Bilal Haider",
              "SANA ULLAH AFRIDI": "Dr. Sana Ullah Afridi", "SAAD HABIB": "Dr. Saad Habib", "SANT DAS": "Dr. Sant Das"}
-INS_NAMES = [("DAMAN", "Daman"), ("E CARE", "E Care"), ("NAS ADMIN", "NAS"), ("INAYAH", "Inayah"), ("FMC", "FMC"),
+INS_NAMES = [("DAMAN", "Daman"), ("E CARE", "E Care"), ("ECARE", "E Care"), ("NAS ADMIN", "NAS"), ("INAYAH", "Inayah"), ("FMC", "FMC"),
              ("OMAN", "Oman Insurance"), ("ALMADALLAH", "Almadallah"), ("NEXTCARE", "Nextcare"), ("AAFIYA", "Aafiya"),
              ("ABU DHABI NATIONAL INS", "ADNIC"), ("ADNIC", "ADNIC"), ("MEDNET", "MedNet"), ("GLOBEMED", "GlobeMed"),
              ("NEURON", "Neuron")]
@@ -367,14 +367,14 @@ def read_registration(file_bytes, filename=""):
         out.append({"emr": emr, "visit_no": g(r, "VISIT NO"), "doctor": doc_name(g(r, "DOCTOR")),
                     "fm": "FAMILY" in g(r, "DEPARTMENT").upper(), "visit_type": g(r, "VISIT TYPE").upper(),
                     "insurance": g(r, "INSURANCE NAME"), "cash": g(r, "BILL TYPE").upper() == "CASH",
-                    "date": g(r, "REG:DATE")[:10], "name": g(r, "NAME"), "status": g(r, "STATUS").upper()})
+                    "date": g(r, "REG:DATE")[:10], "name": g(r, "NAME"), "status": g(r, "STATUS").upper(), "card": g(r, "CARD NO").upper()})
     return out
 
 
 def open_files(regs):
     """Registered visits the clinic has not closed yet. HIS Status: Nurse = with nurse, Doctor = doctor to close,
     Bill = reception to bill. Cash / Open / Closed come after billing, so they are done for the clinic."""
-    return [r for r in regs if r.get("status") in ("BILL", "NURSE", "DOCTOR")]
+    return [r for r in regs if r.get("status", "").split(" ")[0] in ("BILL", "NURSE", "DOCTOR")]
 
 
 def read_rxmatch(file_bytes, filename=""):
@@ -454,6 +454,136 @@ def read_rxmatch(file_bytes, filename=""):
             if m is not None and row[m]:
                 out["top_missed"].append({"name": str(row[m]), "use": str(row[m + 2] or ""), "times": num(row[m + 4]),
                                           "aed": num(row[m + 5]) if len(row) > m + 5 else 0.0})
+    return out
+
+
+def team_doctor(raw):
+    """Pharmacy doctor text like 'MD ERSHADUL ALAM(General Practitioner)' -> EMC team name, or '' if not on the EMC team."""
+    s = re.sub(r"\(.*?\)", " ", str(raw or "")).upper()
+    s = re.sub(r"[^A-Z ]", " ", s)
+    words = [w for w in s.split() if w not in ("DR", "MD", "MR", "MS")]
+    key = " ".join(words)
+    for name, _ in TEAM:
+        if name == VACANCY:
+            continue
+        tw = [w for w in name.upper().replace("DR.", "").split()]
+        if " ".join(tw) == key or (len(tw) >= 2 and all(w in words for w in tw[-2:])):
+            return name
+    return ""
+
+
+def is_pharmacy_claims(file_bytes):
+    raw = pd.read_excel(io.BytesIO(file_bytes), header=None, nrows=5, dtype=object)
+    return any("VISITID" in [_clean(v).upper().replace(" ", "") for v in raw.iloc[i].tolist()] and
+               "RXID" in [_clean(v).upper().replace(" ", "") for v in raw.iloc[i].tolist()] for i in range(len(raw)))
+
+
+def read_pharmacy_claims(file_bytes, filename=""):
+    """Excellent Pharmacy claims report (one row per dispensed prescription, with the EMC VisitID)."""
+    raw = pd.read_excel(io.BytesIO(file_bytes), header=None, dtype=object)
+    hdr = None
+    for i in range(min(len(raw), 20)):
+        vals = [_clean(v).upper().replace(" ", "") for v in raw.iloc[i].tolist()]
+        if "RXID" in vals and "VISITID" in vals:
+            hdr = i
+            break
+    if hdr is None:
+        raise ValueError('This is not a pharmacy claims report: no "RxId" and "VisitID" columns found.')
+    cols = {}
+    for j, v in enumerate(raw.iloc[hdr].tolist()):
+        k = _clean(v).upper().replace(" ", "")
+        if k and k not in cols:
+            cols[k] = j
+
+    def g(row, k):
+        return row[cols[k]] if k in cols else None
+    out = []
+    for _, r in raw.iloc[hdr + 1:].iterrows():
+        r = r.tolist()
+        rxid = _clean(g(r, "RXID"))
+        if not rxid:
+            continue
+        dt = _clean(g(r, "RXDATE"))[:10].replace("/", "-")
+        vid = _clean(g(r, "VISITID"))
+        out.append({"rx": rxid, "visit_id": "" if vid.lower() == "nan" else vid.split(".")[0], "date": dt,
+                    "doctor_raw": _clean(g(r, "DOCTORNAME")), "doctor": team_doctor(g(r, "DOCTORNAME")),
+                    "insurance": ins_name(g(r, "INSURANCE")), "patient": _clean(g(r, "PATIENTNAME")),
+                    "member": _clean(g(r, "MEMBERSHIPNO")).upper(), "meds": _num(g(r, "NOOFMED")),
+                    "pat": _num(g(r, "PATIENTSHARE")), "payer": _num(g(r, "PAYERSHARE"))})
+    if not out:
+        raise ValueError("The pharmacy report has no rows.")
+    return out
+
+
+def read_pharmacy_any(file_bytes, filename=""):
+    """Slot 5 takes either the pharmacy claims report or the older Rx_Match workbook."""
+    if is_pharmacy_claims(file_bytes):
+        return {"claims": read_pharmacy_claims(file_bytes, filename)}
+    return read_rxmatch(file_bytes, filename)
+
+
+def pharmacy_capture(visits, claims, regs, dates):
+    """Match pharmacy claims to EMC visits: VisitID -> Registration List visit -> EMR + date (card no + date as backup).
+    Capture = insured EMC patients (on the days the pharmacy file covers) who filled at Excellent Pharmacy. EMC doctors only."""
+    _k = lambda d: d[6:10] + d[3:5] + d[:2]
+    rx_days = {c["date"] for c in claims}
+    days = [d for d in dates if d in rx_days]
+    by_vno = {r["visit_no"]: r for r in regs if r.get("visit_no")}
+    by_card = {}
+    for r in regs:
+        if r.get("card"):
+            by_card.setdefault(r["card"], []).append(r)
+    vis = {(v.get("emr", ""), v["date"]): v for v in visits if not v.get("fu")}
+    filled, late, unmatched, not_emc = {}, [], [], []
+    for c in claims:
+        reg = by_vno.get(c["visit_id"]) if c["visit_id"] else None
+        if reg is None and c["member"] in by_card:
+            cand = [r for r in by_card[c["member"]] if _k(r["date"]) <= _k(c["date"])]
+            reg = max(cand, key=lambda r: _k(r["date"])) if cand else None
+        if reg is None:
+            (unmatched if c["doctor"] else not_emc).append(c)
+            continue
+        key = (reg["emr"], reg["date"])
+        c = dict(c, visit_date=reg["date"], visit_doctor=reg["doctor"])
+        if reg["date"] in days:
+            filled.setdefault(key, []).append(c)
+        elif _k(reg["date"]) < _k(min(days, key=_k)) if days else True:
+            late.append(c)
+        else:
+            unmatched.append(c)
+    base = [v for v in visits if v["date"] in days and not v.get("fu") and not v.get("cash")]
+    emc_claims = [c for cs in filled.values() for c in cs] + late + unmatched
+    out = {"mode": "claims", "date": ", ".join(sorted(days, key=_k)) or ", ".join(sorted(rx_days, key=_k)),
+           "days": days, "doctors": [], "insurers": [], "top_presc": [], "top_missed": [], "lost": [],
+           "late": late, "unmatched": unmatched, "not_emc": not_emc,
+           "emc_rx": len(emc_claims), "emc_payer": sum(c["payer"] for c in emc_claims),
+           "emc_value": sum(c["payer"] + c["pat"] for c in emc_claims)}
+
+    def roll(keyf, namef):
+        rows = {}
+        for v in base:
+            k = keyf(v)
+            row = rows.setdefault(k, {"name": namef(v), "patients": 0, "filled": 0, "presc": 0, "given": 0, "missed": 0,
+                                      "rx": 0, "payer": 0.0, "pat": 0.0})
+            row["patients"] += 1
+            cs = filled.get((v.get("emr", ""), v["date"]), [])
+            if cs:
+                row["filled"] += 1
+                row["rx"] += len(cs)
+                row["given"] += sum(c["meds"] for c in cs)
+                row["payer"] += sum(c["payer"] for c in cs)
+                row["pat"] += sum(c["pat"] for c in cs)
+        return list(rows.values())
+    out["doctors"] = roll(lambda v: v["doctor"], lambda v: v["doctor"])
+    for d in out["doctors"]:
+        d["doctor"] = d["name"]
+    out["insurers"] = roll(lambda v: v["insurance"], lambda v: v["insurance"])
+    for v in base:
+        if (v.get("emr", ""), v["date"]) not in filled:
+            out["lost"].append({"doctor": v["doctor"], "insurance": v["insurance"], "emr": v.get("emr", ""), "date": v["date"]})
+    t = {"PATIENTS WITH RX": float(len(base)), "FILLED AT PHARMACY": float(sum(1 for v in base if (v.get("emr", ""), v["date"]) in filled)),
+         "MEDICINES PRESCRIBED": 0.0, "MEDICINES GIVEN": float(sum(c["meds"] for cs in filled.values() for c in cs)), "MISSED VALUE": 0.0}
+    out["totals"] = t
     return out
 
 
