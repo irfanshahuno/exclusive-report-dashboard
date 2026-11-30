@@ -113,6 +113,11 @@ h1,h2,h3{font-family:'Barlow Semi Condensed', 'Arial Narrow', sans-serif !import
 .kpi .amtbox .big{font-family:'Barlow Semi Condensed',sans-serif; font-size:34px; font-weight:700; color:#17553A; line-height:1.05;}
 .kpi .amtbox .big small{font-size:15px; font-weight:600;}
 .kpi .amtbox .sm{font-size:12px; color:#2E5E45;}
+.cpbox{margin-top:8px; border:1px solid var(--line); border-radius:12px; padding:10px 14px; background:#FCFDFC;}
+.cpbox .row{display:grid; grid-template-columns:1fr 1fr; gap:8px;}
+.cpbox .t{font-size:10px; text-transform:uppercase; letter-spacing:.07em; color:var(--muted); font-weight:600;}
+.cpbox .v{font-family:'Barlow Semi Condensed',sans-serif; font-weight:700; font-size:24px; line-height:1.1; margin-top:2px; color:var(--ink);}
+.cpbox .v.g{color:#17553A;} .cpbox .foot{font-size:11.5px; color:var(--muted); margin-top:4px;}
 .nc{display:inline-block; font-weight:700; padding:0 6px; border-radius:6px; background:#EEF1EF; color:var(--ink); white-space:nowrap;}
 .nc.g{background:#E3F1E9; color:#17553A;} .nc.r{background:#FBE4E1; color:#8E1F18;} .nc.b{background:#E6EEFB; color:#1F4E9C;}
 .rxline{margin:8px 0 2px; padding:7px 10px; border-radius:10px; font-size:12.5px;}
@@ -244,11 +249,11 @@ def _s3():
         return None, None
 
 
-def save_bundle(proc, proc_name, refs, reg=None, rx=None):
+def save_bundle(proc, proc_name, refs, reg=None, rx=None, copay=None):
     """Save the ProcedureDetails report and any referral reports as the page's current data."""
     now = datetime.now(UAE)
     meta = {"name": proc_name, "uploaded_at": now.strftime("%d-%m-%Y %I:%M %p"),
-            "refs": [n for _, n in refs], "reg": reg[1] if reg else "", "rx": rx[1] if rx else ""}
+            "refs": [n for _, n in refs], "reg": reg[1] if reg else "", "rx": rx[1] if rx else "", "copay": copay}
     s3, bucket = _s3()
     if s3:
         try:
@@ -325,11 +330,15 @@ with up_col:
                                      help="HIS Registration List. Adds free follow-up visits (no bill) as F balls so the patient count matches reception.")
             f_rx = st.file_uploader("5 · Pharmacy claims report (optional)", type=["xlsx", "xls"],
                                     help="Excellent Pharmacy claims report (RxId, VisitID …) or the older Rx_Match Excel. Matched to EMC patients by VisitID.")
+            _old_cp = (report_meta or {}).get("copay")
+            f_copay = st.number_input("Copay collected at pharmacy (AED, optional)", min_value=0.0, step=50.0, format="%.2f",
+                                      value=float(_old_cp) if _old_cp is not None else None,
+                                      help="From the pharmacy cash closing for the same day as the pharmacy report. Shown under the pharmacy insurance amount.")
             go = st.form_submit_button("Process reports", type="primary")
         if go:
             if not f_proc and report_bytes is None:
                 st.error("Add the ProcedureDetails report first.")
-            elif not any((f_proc, f_ref_in, f_ref_out, f_reg, f_rx)):
+            elif not any((f_proc, f_ref_in, f_ref_out, f_reg, f_rx)) and f_copay == _old_cp:
                 st.info("No new file added. The saved reports are already showing.")
             else:
                 try:
@@ -360,7 +369,8 @@ with up_col:
                     rx_in = (f_rx.getvalue(), f_rx.name) if f_rx else (None if new_day else rx_file)
                     proc_b = f_proc.getvalue() if f_proc else report_bytes
                     proc_n = f_proc.name if f_proc else report_meta["name"]
-                    where, meta_new = save_bundle(proc_b, proc_n, refs_in, reg_in, rx_in)
+                    cp_in = f_copay if (f_copay is not None and rx_in) else None
+                    where, meta_new = save_bundle(proc_b, proc_n, refs_in, reg_in, rx_in, cp_in)
                     st.session_state["bundle"] = (proc_b, meta_new, refs_in, reg_in, rx_in)
                     st.toast(f"Saved ({where}). Only the new files were replaced.")
                     st.rerun()
@@ -746,6 +756,13 @@ def rx_for(doctor):
     return next((r for r in rx["doctors"] if r["doctor"] == doctor), None)
 
 
+def copay_panel_html():
+    got = (report_meta or {}).get("copay")
+    if got is None:
+        return ""
+    return (f'<div class="cpbox"><div class="t">Copay collected</div><div class="v">AED {got:,.0f}</div></div>')
+
+
 def rx_line_html(doctor):
     r = rx_for(doctor)
     if not r or not r["patients"]:
@@ -873,7 +890,8 @@ if rx and rx["totals"]["PATIENTS WITH RX"]:
         rx_kpi = (f'<div class="kpi"><div class="lbl">Pharmacy · EMC prescriptions</div>'
                   f'<div class="amtbox"><div class="big"><small>AED</small> {rx["emc_payer"]:,.0f}</div>'
                   f'<div class="sm">insurance share · {rx["emc_rx"]} Rx</div></div>'
-                  f'<div class="val" style="font-size:26px;margin-top:8px;">{int(_t["FILLED AT PHARMACY"])} <small>/ {int(_t["PATIENTS WITH RX"])} insured filled · {_fill:.0%}</small></div>'
+                  + copay_panel_html()
+                  + f'<div class="val" style="font-size:26px;margin-top:8px;">{int(_t["FILLED AT PHARMACY"])} <small>/ {int(_t["PATIENTS WITH RX"])} insured filled · {_fill:.0%}</small></div>'
                   f'<div class="sub" style="line-height:2"><span class="nc b">{rx["visits_n"]} visits</span> = <span class="nc">{int(_t["PATIENTS WITH RX"])} insured</span> '
                   f'(<span class="nc g">{int(_t["FILLED AT PHARMACY"])} filled</span> + <span class="nc r">{_lost} not filled / pending</span>)'
                   f' + <span class="nc">{rx["cash_n"]} cash</span> + <span class="nc">{rx["fu_n"]} free follow-ups</span></div>'
@@ -1868,7 +1886,10 @@ def _email_html(only=None, safe=False):
                + kpi("Scoring balls", int(clinic["Scoring"]), "", f'{int(clinic["4s"])} fours · {int(clinic["6s"])} sixes')
                + (kpi("Pharmacy · EMC prescriptions", f'<span style="color:#17553A;">AED {rx["emc_payer"]:,.0f}</span>', "",
                       f'insurance share · {rx["emc_rx"]} Rx<br>'
-                      f'<b style="font-size:15px;color:{INK};">{int(rx["totals"]["FILLED AT PHARMACY"])} / {int(rx["totals"]["PATIENTS WITH RX"])} insured filled · '
+                      + (f'<span style="display:inline-block;margin:6px 0;border:1px solid {EDGE};border-radius:10px;padding:6px 10px;">'
+                         f'Copay collected <b style="font-size:16px;color:{INK};">AED {report_meta["copay"]:,.0f}</b></span><br>'
+                         if (report_meta or {}).get("copay") is not None else "")
+                      + f'<b style="font-size:15px;color:{INK};">{int(rx["totals"]["FILLED AT PHARMACY"])} / {int(rx["totals"]["PATIENTS WITH RX"])} insured filled · '
                       f'{rx["totals"]["FILLED AT PHARMACY"] / rx["totals"]["PATIENTS WITH RX"]:.0%}</b><br>'
                       f'<span style="line-height:2">{_nc(str(rx["visits_n"]) + " visits", "b")} = {_nc(str(int(rx["totals"]["PATIENTS WITH RX"])) + " insured")} '
                       f'({_nc(str(int(rx["totals"]["FILLED AT PHARMACY"])) + " filled", "g")} + '
