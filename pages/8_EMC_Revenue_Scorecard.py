@@ -755,7 +755,9 @@ def rx_line_html(doctor):
         lost = int(r["patients"] - r["filled"])
         return (f'<div class="rxbox"><div class="amt"><b>AED {r["payer"]:,.0f}</b><span>💊 Pharmacy · insurance</span></div>'
                 f'<div class="{"ok" if fill >= RX_TARGET else "bad"}"><b>{int(r["filled"])}/{int(r["patients"])} · {fill:.0%}</b><span>Filled here</span></div>'
-                f'<div class="{"ok" if not lost else "bad"}"><b>{lost}</b><span>Lost</span></div></div>')
+                f'<div class="{"ok" if not lost else "bad"}"><b>{lost}</b><span>Not filled / pending</span></div></div>'
+                f'<div class="made" style="margin-top:2px">{r["patients"] + r.get("cash", 0) + r.get("fu", 0)} visits = {r["patients"]} insured '
+                f'({int(r["filled"])} filled + {lost} not filled) + {r.get("cash", 0)} cash + {r.get("fu", 0)} free follow-ups</div>')
     return (f'<div class="rxline {cls}">💊 Pharmacy: <b>{int(r["filled"])} / {int(r["patients"])} filled ({fill:.0%})</b>'
             f' · meds given {given:.0%} · <b>{int(r["missed"])}</b> missed · {int(r["patients"] - r["filled"])} patients lost</div>')
 
@@ -869,9 +871,12 @@ if rx and rx["totals"]["PATIENTS WITH RX"]:
         rx_kpi = (f'<div class="kpi"><div class="lbl">Pharmacy · EMC prescriptions</div>'
                   f'<div class="amtbox"><div class="big"><small>AED</small> {rx["emc_payer"]:,.0f}</div>'
                   f'<div class="sm">insurance share · {rx["emc_rx"]} Rx</div></div>'
-                  f'<div class="val" style="font-size:26px;margin-top:8px;">{int(_t["FILLED AT PHARMACY"])} <small>/ {int(_t["PATIENTS WITH RX"])} filled · {_fill:.0%}</small></div>'
-                  f'<div class="sub">insured EMC patients · {len(rx["late"])} Rx for earlier visits · {len(rx["not_emc"])} not EMC</div>'
-                  f'<span class="gapline {"gg" if _fill >= RX_TARGET else "gb"}">{_lost} lost · target 100%</span></div>')
+                  f'<div class="val" style="font-size:26px;margin-top:8px;">{int(_t["FILLED AT PHARMACY"])} <small>/ {int(_t["PATIENTS WITH RX"])} insured filled · {_fill:.0%}</small></div>'
+                  f'<div class="sub"><b>{rx["visits_n"]} visits</b> = {int(_t["PATIENTS WITH RX"])} insured (<b>{int(_t["FILLED AT PHARMACY"])} filled</b> + <b style="color:#B3261E">{_lost} not filled / pending</b>)'
+                  f' + {rx["cash_n"]} cash + {rx["fu_n"]} free follow-ups</div>'
+                  f'<div class="sub">Cash and follow-ups not checked (cash sales are not in the pharmacy report)'
+                  + (f' · {len(rx["late"])} Rx for earlier visits' if rx["late"] else "") + (f' · {len(rx["not_emc"])} not EMC' if rx["not_emc"] else "") + '</div>'
+                  f'<span class="gapline {"gg" if _fill >= RX_TARGET else "gb"}">{_lost} not filled · target 100%</span></div>')
     else:
       rx_kpi = (f'<div class="kpi"><div class="lbl">Pharmacy capture</div><div class="val">{int(_t["FILLED AT PHARMACY"])} '
               f'<small>/ {int(_t["PATIENTS WITH RX"])} · {_fill:.0%}</small></div>'
@@ -1276,12 +1281,12 @@ with tab_rx:
             f_ = tot["filled"] / tot["patients"] if tot["patients"] else 0
             body += (f'<tr style="font-weight:700;background:var(--soft)"><td>Total</td><td>{tot["patients"]}</td><td>{tot["filled"]}</td><td>{f_:.0%}</td>'
                      f'<td>{tot["patients"] - tot["filled"]}</td><td>{tot["rx"]}</td><td>{int(tot["given"])}</td><td>{tot["payer"]:,.2f}</td></tr>')
-            return (f'<table class="tbl"><thead><tr><th>{label}</th><th>Insured patients</th><th>Filled here</th><th>Fill %</th><th>Lost</th>'
+            return (f'<table class="tbl"><thead><tr><th>{label}</th><th>Insured patients</th><th>Filled here</th><th>Fill %</th><th>Not filled</th>'
                     f'<th>Rx</th><th>Medicines</th><th>Insurance AED</th></tr></thead><tbody>{body}</tbody></table>')
         st.markdown('<div class="sec">By doctor</div>' + rxc_rows(rx["doctors"], "Doctor"), unsafe_allow_html=True)
         st.markdown('<div class="sec">By insurer</div>' + rxc_rows(rx["insurers"], "Insurer"), unsafe_allow_html=True)
         if rx["lost"]:
-            st.markdown(f'<div class="sec">Lost – insured patients with no pharmacy claim ({len(rx["lost"])})</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="sec">Not filled / pending – insured patients with no pharmacy claim ({len(rx["lost"])})</div>', unsafe_allow_html=True)
             st.dataframe(pd.DataFrame(rx["lost"]).rename(columns={"doctor": "Doctor", "insurance": "Insurance", "emr": "EMR", "date": "Date"})
                          .sort_values(["Doctor", "Insurance"]), hide_index=True, width="stretch")
         if rx["late"]:
@@ -1855,9 +1860,11 @@ def _email_html(only=None, safe=False):
                + kpi("Scoring balls", int(clinic["Scoring"]), "", f'{int(clinic["4s"])} fours · {int(clinic["6s"])} sixes')
                + (kpi("Pharmacy · EMC prescriptions", f'<span style="color:#17553A;">AED {rx["emc_payer"]:,.0f}</span>', "",
                       f'insurance share · {rx["emc_rx"]} Rx<br>'
-                      f'<b style="font-size:15px;color:{INK};">{int(rx["totals"]["FILLED AT PHARMACY"])} / {int(rx["totals"]["PATIENTS WITH RX"])} filled · '
-                      f'{rx["totals"]["FILLED AT PHARMACY"] / rx["totals"]["PATIENTS WITH RX"]:.0%}</b> insured EMC patients<br>'
-                      f'{len(rx["late"])} Rx for earlier visits · {len(rx["not_emc"])} not EMC',
+                      f'<b style="font-size:15px;color:{INK};">{int(rx["totals"]["FILLED AT PHARMACY"])} / {int(rx["totals"]["PATIENTS WITH RX"])} insured filled · '
+                      f'{rx["totals"]["FILLED AT PHARMACY"] / rx["totals"]["PATIENTS WITH RX"]:.0%}</b><br>'
+                      f'<b>{rx["visits_n"]} visits</b> = {int(rx["totals"]["PATIENTS WITH RX"])} insured ({int(rx["totals"]["FILLED AT PHARMACY"])} filled + '
+                      f'{int(rx["totals"]["PATIENTS WITH RX"] - rx["totals"]["FILLED AT PHARMACY"])} not filled / pending) + {rx["cash_n"]} cash + {rx["fu_n"]} free follow-ups'
+                      + (f'<br>{len(rx["late"])} Rx for earlier visits' if rx["late"] else "") + (f' · {len(rx["not_emc"])} not EMC' if rx["not_emc"] else ""),
                       gap_pill(rx["totals"]["FILLED AT PHARMACY"], rx["totals"]["PATIENTS WITH RX"]))
                   if rx and rx["totals"]["PATIENTS WITH RX"] and rx.get("mode") == "claims" else
                   kpi("Pharmacy capture", int(rx["totals"]["FILLED AT PHARMACY"]),
@@ -2111,7 +2118,9 @@ def _email_html(only=None, safe=False):
                            f'<div style="font-size:10px;color:{MUT};letter-spacing:1px;text-transform:uppercase;">Filled here</div></td>'
                            f'<td width="25%" bgcolor="{SOFT}" style="background:{SOFT};border-radius:10px;padding:8px 10px;">'
                            f'<div style="font:bold 20px Arial,sans-serif;color:{"#1E7A45" if r["filled"] >= r["patients"] else "#B3261E"};">{int(r["patients"] - r["filled"])}</div>'
-                           f'<div style="font-size:10px;color:{MUT};letter-spacing:1px;text-transform:uppercase;">Lost</div></td></tr></table>')
+                           f'<div style="font-size:10px;color:{MUT};letter-spacing:1px;text-transform:uppercase;">Not filled / pending</div></td></tr></table>'
+                           f'<div style="font-size:12px;color:{MUT};padding-top:2px;">{r["patients"] + r.get("cash", 0) + r.get("fu", 0)} visits = {r["patients"]} insured '
+                           f'({int(r["filled"])} filled + {int(r["patients"] - r["filled"])} not filled) + {r.get("cash", 0)} cash + {r.get("fu", 0)} free follow-ups</div>')
                            if r and r["patients"] and not safe and rx.get("mode") == "claims" else
                            (f'<table {T} width="100%" style="margin-top:8px;"><tr><td bgcolor="{"#E2F3E8" if r["filled"] >= r["patients"] else "#FBE4E1"}" '
                            f'style="background:{"#E2F3E8" if r["filled"] >= r["patients"] else "#FBE4E1"};color:{"#17553A" if r["filled"] >= r["patients"] else "#8E1F18"};'
