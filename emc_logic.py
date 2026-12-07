@@ -534,31 +534,40 @@ def pharmacy_capture(visits, claims, regs, dates):
         if r.get("card"):
             by_card.setdefault(r["card"], []).append(r)
     vis = {(v.get("emr", ""), v["date"]): v for v in visits if not v.get("fu")}
-    filled, late, unmatched, not_emc = {}, [], [], []
+    filled, late, unmatched, not_emc, emc_all = {}, [], [], [], []
+    day_set = set(days)
+    last = max(days, key=_k) if days else ""
     for c in claims:
         reg = by_vno.get(c["visit_id"]) if c["visit_id"] else None
         if reg is None and c["member"] in by_card:
             cand = [r for r in by_card[c["member"]] if _k(r["date"]) <= _k(c["date"])]
             reg = max(cand, key=lambda r: _k(r["date"])) if cand else None
+        sold_now = c["date"] in day_set          # dispensed on the day(s) on screen
         if reg is None:
-            (unmatched if c["doctor"] else not_emc).append(c)
+            if c["doctor"]:
+                emc_all.append(c)
+                if sold_now:
+                    unmatched.append(c)
+            elif sold_now:
+                not_emc.append(c)
             continue
-        key = (reg["emr"], reg["date"])
         c = dict(c, visit_date=reg["date"], visit_doctor=reg["doctor"])
-        if reg["date"] in days:
-            filled.setdefault(key, []).append(c)
-        elif _k(reg["date"]) < _k(min(days, key=_k)) if days else True:
+        emc_all.append(c)
+        if reg["date"] in day_set:               # capture: any fill (same day or later) for a visit on screen
+            filled.setdefault((reg["emr"], reg["date"]), []).append(c)
+        if sold_now and reg["date"] not in day_set:
             late.append(c)
-        else:
-            unmatched.append(c)
     base = [v for v in visits if v["date"] in days and not v.get("fu") and not v.get("cash")]
-    emc_claims = [c for cs in filled.values() for c in cs] + late + unmatched
+    sold = [c for c in emc_all if c["date"] in day_set]
+    month = [c for c in emc_all if last and c["date"][3:] == last[3:] and _k(c["date"]) <= _k(last)]
     out = {"mode": "claims", "date": ", ".join(sorted(days, key=_k)) or ", ".join(sorted(rx_days, key=_k)),
            "days": days, "doctors": [], "insurers": [], "top_presc": [], "top_missed": [], "lost": [],
            "late": late, "unmatched": unmatched, "not_emc": not_emc,
-           "emc_rx": len(emc_claims), "emc_payer": sum(c["payer"] for c in emc_claims),
-           "emc_value": sum(c["payer"] + c["pat"] for c in emc_claims),
-           "emc_copay": sum(c["pat"] for c in emc_claims)}
+           "emc_rx": len(sold), "emc_payer": sum(c["payer"] for c in sold),
+           "emc_value": sum(c["payer"] + c["pat"] for c in sold),
+           "emc_copay": sum(c["pat"] for c in sold),
+           "month_payer": sum(c["payer"] for c in month), "month_rx": len(month),
+           "month_first": min((c["date"] for c in month), key=_k, default="")}
 
     def roll(keyf, namef):
         rows = {}
