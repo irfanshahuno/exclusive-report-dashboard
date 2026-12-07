@@ -113,6 +113,11 @@ h1,h2,h3{font-family:'Barlow Semi Condensed', 'Arial Narrow', sans-serif !import
 .kpi .amtbox .big{font-family:'Barlow Semi Condensed',sans-serif; font-size:34px; font-weight:700; color:#17553A; line-height:1.05;}
 .kpi .amtbox .big small{font-size:15px; font-weight:600;}
 .kpi .amtbox .sm{font-size:12px; color:#2E5E45;}
+.mx{display:flex; gap:10px; flex-wrap:wrap; margin-top:12px;}
+.mx > div{background:#fff; border:1px solid var(--line); border-radius:10px; padding:8px 12px; min-width:150px;}
+.mx .t{font-size:10px; text-transform:uppercase; letter-spacing:.07em; color:var(--muted); font-weight:600;}
+.mx .t2{font-size:11px; color:var(--muted);}
+.mx .v{font-family:'Barlow Semi Condensed',sans-serif; font-weight:700; font-size:22px; line-height:1.15; color:var(--ink);} .mx .v.g{color:#17553A;}
 .cpbox{margin-top:8px; border:1px solid var(--line); border-radius:12px; padding:10px 14px; background:#FCFDFC;}
 .cpbox .row{display:grid; grid-template-columns:1fr 1fr; gap:8px;}
 .cpbox .t{font-size:10px; text-transform:uppercase; letter-spacing:.07em; color:var(--muted); font-weight:600;}
@@ -285,6 +290,53 @@ def save_bundle(proc, proc_name, refs, reg=None, rx=None, copay=None):
     return "server", meta
 
 
+def _copay_key(ym):
+    return f"{S3_PREFIX}copay/{ym}.json"
+
+
+def load_copays(ym):
+    """Copay collected, typed in per day: {"YYYY-MM-DD": {"emc": x, "pharmacy": y}}."""
+    s3, bucket = _s3()
+    if s3:
+        try:
+            return json.loads(s3.get_object(Bucket=bucket, Key=_copay_key(ym))["Body"].read())
+        except Exception:  # noqa: BLE001
+            pass
+    f = LOCAL_DIR / f"copay_{ym}.json"
+    try:
+        return json.loads(f.read_text()) if f.exists() else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def save_copays(ym, data):
+    body = json.dumps(data, sort_keys=True)
+    s3, bucket = _s3()
+    if s3:
+        try:
+            s3.put_object(Bucket=bucket, Key=_copay_key(ym), Body=body.encode())
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    LOCAL_DIR.mkdir(exist_ok=True)
+    (LOCAL_DIR / f"copay_{ym}.json").write_text(body)
+
+
+def copay_sum(day_list, kind):
+    """Sum of typed-in copay for the given dd-mm-yyyy days; None if nothing was entered for any of them."""
+    vals, cache = [], {}
+    for d_ in day_list:
+        dd = datetime.strptime(d_, "%d-%m-%Y")
+        ym = f"{dd:%Y-%m}"
+        if ym not in cache:
+            cache[ym] = load_copays(ym)
+        store = cache[ym]
+        v = store.get(f"{dd:%Y-%m-%d}", {}).get(kind)
+        if v is not None:
+            vals.append(v)
+    return sum(vals) if vals else None
+
+
 def load_bundle():
     s3, bucket = _s3()
     if s3:
@@ -330,15 +382,19 @@ with up_col:
                                      help="HIS Registration List. Adds free follow-up visits (no bill) as F balls so the patient count matches reception.")
             f_rx = st.file_uploader("5 · Pharmacy claims report (optional)", type=["xlsx", "xls"],
                                     help="Excellent Pharmacy claims report (RxId, VisitID …) or the older Rx_Match Excel. Matched to EMC patients by VisitID.")
-            _old_cp = (report_meta or {}).get("copay")
-            f_copay = st.number_input("Copay collected at pharmacy (AED, optional)", min_value=0.0, step=50.0, format="%.2f",
-                                      value=float(_old_cp) if _old_cp is not None else None,
-                                      help="From the pharmacy cash closing for the same day as the pharmacy report. Shown under the pharmacy insurance amount.")
+            st.markdown("**Copay collected (optional)** · typed in per day, kept for the whole month")
+            _now = datetime.now(UAE)
+            c1_, c2_, c3_ = st.columns([1.1, 1, 1])
+            f_cp_day = c1_.date_input("Day", value=(_now - timedelta(days=1)).date() if _now.hour < 6 else _now.date(), format="DD-MM-YYYY")
+            f_cp_emc = c2_.number_input("EMC copay (AED)", min_value=0.0, step=50.0, format="%.2f", value=None,
+                                        help="Copay collected at Excellent Medical Center reception on this day.")
+            f_copay = c3_.number_input("Pharmacy copay (AED)", min_value=0.0, step=50.0, format="%.2f", value=None,
+                                       help="Copay collected at Excellent Pharmacy on this day (cash closing).")
             go = st.form_submit_button("Process reports", type="primary")
         if go:
             if not f_proc and report_bytes is None:
                 st.error("Add the ProcedureDetails report first.")
-            elif not any((f_proc, f_ref_in, f_ref_out, f_reg, f_rx)) and f_copay == _old_cp:
+            elif not any((f_proc, f_ref_in, f_ref_out, f_reg, f_rx)) and f_copay is None and f_cp_emc is None:
                 st.info("No new file added. The saved reports are already showing.")
             else:
                 try:
@@ -369,8 +425,19 @@ with up_col:
                     rx_in = (f_rx.getvalue(), f_rx.name) if f_rx else (None if new_day else rx_file)
                     proc_b = f_proc.getvalue() if f_proc else report_bytes
                     proc_n = f_proc.name if f_proc else report_meta["name"]
-                    cp_in = f_copay if (f_copay is not None and rx_in) else None
-                    where, meta_new = save_bundle(proc_b, proc_n, refs_in, reg_in, rx_in, cp_in)
+                    if f_copay is not None or f_cp_emc is not None:
+                        _ym, _dk = f"{f_cp_day:%Y-%m}", f"{f_cp_day:%Y-%m-%d}"
+                        _store = load_copays(_ym)
+                        _e = _store.setdefault(_dk, {})
+                        if f_cp_emc is not None:
+                            _e["emc"] = round(f_cp_emc, 2)
+                        if f_copay is not None:
+                            _e["pharmacy"] = round(f_copay, 2)
+                        save_copays(_ym, _store)
+                    if not any((f_proc, f_ref_in, f_ref_out, f_reg, f_rx)):
+                        st.toast(f"Copay saved for {f_cp_day:%d-%m-%Y}.")
+                        st.rerun()
+                    where, meta_new = save_bundle(proc_b, proc_n, refs_in, reg_in, rx_in)
                     st.session_state["bundle"] = (proc_b, meta_new, refs_in, reg_in, rx_in)
                     st.toast(f"Saved ({where}). Only the new files were replaced.")
                     st.rerun()
@@ -475,6 +542,8 @@ if len(dates) > 1:
         dates = [day_pick]
 # pharmacy claims report: match to the EMC visits now on screen (EMC doctors only)
 rx_note = ""
+CP_EMC = copay_sum(dates, "emc") if dates else None
+CP_PH = copay_sum(dates, "pharmacy") if dates else None
 if rx and "claims" in rx:
     _claims = rx["claims"]
     rx = L.pharmacy_capture(visits, _claims, regs, dates)
@@ -756,11 +825,14 @@ def rx_for(doctor):
     return next((r for r in rx["doctors"] if r["doctor"] == doctor), None)
 
 
-def copay_panel_html():
-    got = (report_meta or {}).get("copay")
-    if got is None:
+def copay_box(val, label="Copay collected"):
+    if val is None:
         return ""
-    return (f'<div class="cpbox"><div class="t">Copay collected</div><div class="v">AED {got:,.0f}</div></div>')
+    return f'<div class="cpbox"><div class="t">{label}</div><div class="v">AED {val:,.0f}</div></div>'
+
+
+def copay_panel_html():
+    return copay_box(CP_PH)
 
 
 def rx_line_html(doctor):
@@ -916,12 +988,37 @@ st.markdown(f"""
   {f'<div class="sub"><b style="color:#B3261E;">{open_txt}</div>' if open_txt else ""}
   <div class="sub">GP <b>{int(clinic["GP visits"])} / {int(clinic["GP target"])}</b> · referrals <b>{int(clinic["Referrals"])} / {int(clinic["Referral allowance"])}</b>  · {int(clinic["Doctors with patients"])} of {int(clinic["Team size"])} doctors seen</div><span class="gapline {'gg' if pt_ok else 'gb'}">{pt_txt}</span></div>
  <div class="kpi"><div class="lbl">Revenue (runs)</div><div class="val">{fmt(clinic["Runs"])} <small>/ {fmt(clinic["Runs target (day)"])}</small></div>
-  <div class="sub">insurance share, full-day target</div><span class="gapline {'gg' if rv_ok else 'gb'}">{rv_txt}</span></div>
+  <div class="sub">insurance share, full-day target</div><span class="gapline {'gg' if rv_ok else 'gb'}">{rv_txt}</span>{copay_box(CP_EMC, "EMC copay collected")}</div>
  <div class="kpi"><div class="lbl">Scoring balls</div><div class="val">{int(clinic["Scoring"])}</div>
   <div class="sub">{int(clinic["4s"])} fours · {int(clinic["6s"])} sixes</div></div>
  {rx_kpi or f'<div class="kpi"><div class="lbl">Runs per ball</div><div class="val">{clinic["Runs"] / max(clinic["Balls"],1):,.0f} <small>AED</small></div><div class="sub">Insurance money per patient</div></div>'}
 </div>
 """, unsafe_allow_html=True)
+
+def month_days():
+    _l = _d(dates[-1])
+    return [f"{_l.replace(day=i):%d-%m-%Y}" for i in range(1, _l.day + 1)]
+
+
+def month_extra():
+    """Pharmacy insurance (from the month-to-date pharmacy report) and copay typed in, 1st of the month to this day."""
+    md = month_days()
+    return {"ph": rx["month_payer"] if rx and rx.get("mode") == "claims" else None,
+            "ph_rx": rx["month_rx"] if rx and rx.get("mode") == "claims" else 0,
+            "cp_emc": copay_sum(md, "emc"), "cp_ph": copay_sum(md, "pharmacy")}
+
+
+def month_extra_html():
+    x = month_extra()
+    cells = []
+    if x["ph"] is not None:
+        cells.append(f'<div><div class="t">Pharmacy insurance</div><div class="v g">AED {x["ph"]:,.0f}</div><div class="t2">{x["ph_rx"]} EMC Rx</div></div>')
+    if x["cp_emc"] is not None:
+        cells.append(f'<div><div class="t">EMC copay collected</div><div class="v">AED {x["cp_emc"]:,.0f}</div></div>')
+    if x["cp_ph"] is not None:
+        cells.append(f'<div><div class="t">Pharmacy copay collected</div><div class="v">AED {x["cp_ph"]:,.0f}</div></div>')
+    return f'<div class="mx">{"".join(cells)}</div>' if cells else ""
+
 
 if MONTH and not MULTI:
     _M = MONTH
@@ -934,6 +1031,7 @@ if MONTH and not MULTI:
  <div class="kpi month"><div class="lbl">Month so far · {_M["label"]}</div>
   <div class="mrow"><div><div class="val">{fmt(_M["rev"])} <small>/ {fmt(_M["rv_target"])} revenue</small></div><span class="gapline {"gg" if _mo else "gb"}">{_mr}</span></div>
   <div><div class="val">{int(_M["pts"]):,} <small>/ {int(_M["pt_target"]):,} patients</small></div><span class="gapline {"gg" if _po else "gb"}">{_pr}</span></div></div>
+  {month_extra_html()}
   {f'<div class="sub warnmiss">⚠ {_miss}</div>' if _miss else ""}</div>
  <div class="kpi month"><div class="lbl">Forecast · {_M["month"]}</div>
   <div class="val">{fmt(_M["fc_rev"])} <small>/ {fmt(_M["month_rv_target"])}</small></div>
@@ -1819,6 +1917,21 @@ def _email_html(only=None, safe=False):
                 f'<span style="font-size:13px;color:{MUT};font-weight:normal;">&nbsp;{small}</span></div>'
                 f'<div style="font-size:12px;color:{MUT};padding:4px 0 8px;">{sub}</div>{b}</td>')
 
+    def email_month_extra():
+        x = month_extra()
+        cells = []
+        if x["ph"] is not None:
+            cells.append(("Pharmacy insurance", x["ph"], "#17553A"))
+        if x["cp_emc"] is not None:
+            cells.append(("EMC copay collected", x["cp_emc"], INK))
+        if x["cp_ph"] is not None:
+            cells.append(("Pharmacy copay collected", x["cp_ph"], INK))
+        if not cells:
+            return ""
+        return (f'<table {T} style="margin-top:10px;"><tr>' + "".join(
+            f'<td style="padding-right:18px;"><div style="font-size:10px;letter-spacing:1px;text-transform:uppercase;color:{MUT};font-weight:bold;">{lb}</div>'
+            f'<div style="font:bold 19px Arial,sans-serif;color:{col};">AED {v:,.0f}</div></td>' for lb, v, col in cells) + '</tr></table>')
+
     def section(title):
         return (f'<tr><td style="padding:26px 0 8px;"><table {T} width="100%"><tr>'
                 f'<td style="font:bold 19px Arial,sans-serif;color:{INK};border-bottom:3px solid {SIX};padding-bottom:6px;">{title}</td></tr></table></td></tr>')
@@ -1882,13 +1995,15 @@ def _email_html(only=None, safe=False):
                + kpi("Patients", int(clinic["Balls"]), f'/ {int(clinic["Balls target"])}', (f'<b style="background:#E3F1E9;color:#17553A;">&nbsp;{int(clinic["Balls"] - clinic["Follow-ups"])} billed patients&nbsp;</b> + {int(clinic["Follow-ups"])} free follow-ups (no bill) = {int(clinic["Balls"])} visits, same as reception<br>' if clinic.get("Follow-ups") else "") + (f'<b style="color:#B3261E;">{open_txt}<br>' if open_txt else "") + f'GP {int(clinic["GP visits"])} / {int(clinic["GP target"])} · referrals {int(clinic["Referrals"])} / {int(clinic["Referral allowance"])} · {int(clinic["Doctors with patients"])} of {int(clinic["Team size"])} doctors seen',
                      gap_pill(clinic["Balls"], clinic["Balls target"]))
                + kpi("Revenue (runs)", fmt(clinic["Runs"]), f'/ {fmt(clinic["Runs target (day)"])}', "insurance share, full-day target",
-                     gap_pill(clinic["Runs"], clinic["Runs target (day)"]))
+                     gap_pill(clinic["Runs"], clinic["Runs target (day)"])
+                     + (f'<div style="margin-top:8px;border:1px solid {EDGE};border-radius:10px;padding:6px 10px;font-size:12px;color:{MUT};">'
+                        f'EMC copay collected <b style="font-size:16px;color:{INK};">AED {CP_EMC:,.0f}</b></div>' if CP_EMC is not None and not safe else ""))
                + kpi("Scoring balls", int(clinic["Scoring"]), "", f'{int(clinic["4s"])} fours · {int(clinic["6s"])} sixes')
                + (kpi("Pharmacy · EMC prescriptions", f'<span style="color:#17553A;">AED {rx["emc_payer"]:,.0f}</span>', "",
                       f'insurance share · {rx["emc_rx"]} Rx<br>'
                       + (f'<span style="display:inline-block;margin:6px 0;border:1px solid {EDGE};border-radius:10px;padding:6px 10px;">'
-                         f'Copay collected <b style="font-size:16px;color:{INK};">AED {report_meta["copay"]:,.0f}</b></span><br>'
-                         if (report_meta or {}).get("copay") is not None else "")
+                         f'Copay collected <b style="font-size:16px;color:{INK};">AED {CP_PH:,.0f}</b></span><br>'
+                         if CP_PH is not None else "")
                       + f'<b style="font-size:15px;color:{INK};">{int(rx["totals"]["FILLED AT PHARMACY"])} / {int(rx["totals"]["PATIENTS WITH RX"])} insured filled · '
                       f'{rx["totals"]["FILLED AT PHARMACY"] / rx["totals"]["PATIENTS WITH RX"]:.0%}</b><br>'
                       f'<span style="line-height:2">{_nc(str(rx["visits_n"]) + " visits", "b")} = {_nc(str(int(rx["totals"]["PATIENTS WITH RX"])) + " insured")} '
@@ -1919,6 +2034,7 @@ def _email_html(only=None, safe=False):
                    f'<span style="font-size:12.5px;color:{MUT};"> / {fmt(M["rv_target"])} revenue</span><div style="padding-top:4px;">{gap_pill(M["rev"], M["rv_target"])}</div></td>'
                    f'<td><span style="font:bold 24px Arial,sans-serif;color:{INK};">{int(M["pts"]):,}</span>'
                    f'<span style="font-size:12.5px;color:{MUT};"> / {int(M["pt_target"]):,} patients</span><div style="padding-top:4px;">{gap_pill(M["pts"], M["pt_target"])}</div></td></tr></table>'
+                   + email_month_extra()
                    + (f'<div style="font-size:12px;color:#9A6200;font-weight:bold;padding-top:6px;">&#9888; {E(miss)}</div>' if miss else "")
                    + '</td>'
                    + kpi(f'Forecast {M["month"]}', fmt(M["fc_rev"]), f'/ {fmt(M["month_rv_target"])}',
