@@ -451,6 +451,40 @@ with up_col:
             if rx_file:
                 have.append(f"Pharmacy: {rx_file[1]}")
             st.caption("Saved now: " + " · ".join(have) + ". Add only what is new; a new ProcedureDetails report starts a new day.")
+with up_col:
+    with st.expander("Copay by day · view or correct"):
+        _now = datetime.now(UAE)
+        _months = [f"{(_now.year * 12 + _now.month - 1 - i) // 12}-{(_now.month - 1 - i) % 12 + 1:02d}" for i in range(3)]
+        _ym = st.selectbox("Month", _months, format_func=lambda m: datetime.strptime(m, "%Y-%m").strftime("%B %Y"), key="cp_month")
+        import calendar as _cal
+        _y, _m = int(_ym[:4]), int(_ym[5:])
+        _last = _now.day if (_y, _m) == (_now.year, _now.month) else _cal.monthrange(_y, _m)[1]
+        _store = load_copays(_ym)
+        _rows = [{"Date": f"{i:02d}-{_m:02d}-{_y}",
+                  "EMC copay": _store.get(f"{_y}-{_m:02d}-{i:02d}", {}).get("emc"),
+                  "Pharmacy copay": _store.get(f"{_y}-{_m:02d}-{i:02d}", {}).get("pharmacy")} for i in range(1, _last + 1)]
+        _ed = st.data_editor(pd.DataFrame(_rows), hide_index=True, width="stretch", key=f"cp_editor_{_ym}",
+                             column_config={"Date": st.column_config.TextColumn(disabled=True),
+                                            "EMC copay": st.column_config.NumberColumn(min_value=0.0, step=1.0, format="%.2f"),
+                                            "Pharmacy copay": st.column_config.NumberColumn(min_value=0.0, step=1.0, format="%.2f")})
+        st.caption(f"Type over any amount to correct it, clear a cell to remove it, then save. "
+                   f"Month total: EMC AED {pd.to_numeric(_ed['EMC copay'], errors='coerce').sum():,.0f} · "
+                   f"Pharmacy AED {pd.to_numeric(_ed['Pharmacy copay'], errors='coerce').sum():,.0f}")
+        if st.button("Save copay", key="cp_save"):
+            _new = {k: v for k, v in _store.items() if not k.startswith(f"{_y}-{_m:02d}-") or int(k[8:]) > _last}
+            for _r in _ed.to_dict("records"):
+                _dd = datetime.strptime(_r["Date"], "%d-%m-%Y")
+                _e = {}
+                for col_, key_ in (("EMC copay", "emc"), ("Pharmacy copay", "pharmacy")):
+                    v_ = _r.get(col_)
+                    if v_ is not None and not pd.isna(v_):
+                        _e[key_] = round(float(v_), 2)
+                if _e:
+                    _new[f"{_dd:%Y-%m-%d}"] = _e
+            save_copays(_ym, _new)
+            st.toast("Copay saved.")
+            st.rerun()
+
 with chk_col:
     if hasattr(st, "segmented_control"):
         check = st.segmented_control("Check", list(L.PACE), default="Closing") or "Closing"
