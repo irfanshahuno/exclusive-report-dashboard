@@ -254,40 +254,108 @@ def _s3():
         return None, None
 
 
-def save_bundle(proc, proc_name, refs, reg=None, rx=None, copay=None):
-    """Save the ProcedureDetails report and any referral reports as the page's current data."""
-    now = datetime.now(UAE)
-    meta = {"name": proc_name, "uploaded_at": now.strftime("%d-%m-%Y %I:%M %p"),
-            "refs": [n for _, n in refs], "reg": reg[1] if reg else "", "rx": rx[1] if rx else "", "copay": copay}
+def _slot_dir(slot):
+    return LOCAL_DIR if slot == "latest" else LOCAL_DIR / "months" / slot
+
+
+def _put(slot, name, data):
+    s3, bucket = _s3()
+    if s3:
+        s3.put_object(Bucket=bucket, Key=f"{S3_PREFIX}{'latest' if slot == 'latest' else 'months/' + slot}/{name}", Body=data)
+    else:
+        d = _slot_dir(slot)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / name).write_bytes(data)
+
+
+def _get(slot, name):
     s3, bucket = _s3()
     if s3:
         try:
-            s3.put_object(Bucket=bucket, Key=S3_PREFIX + "latest/report.xlsx", Body=proc)
+            return s3.get_object(Bucket=bucket, Key=f"{S3_PREFIX}{'latest' if slot == 'latest' else 'months/' + slot}/{name}")["Body"].read()
+        except Exception:  # noqa: BLE001
+            pass
+    f = _slot_dir(slot) / name
+    return f.read_bytes() if f.exists() else None
+
+
+def saved_months():
+    """Months kept in the archive (YYYY-MM), newest first."""
+    out = set()
+    s3, bucket = _s3()
+    if s3:
+        try:
+            r = s3.list_objects_v2(Bucket=bucket, Prefix=S3_PREFIX + "months/", Delimiter="/")
+            out |= {c["Prefix"].rstrip("/").split("/")[-1] for c in r.get("CommonPrefixes", [])}
+        except Exception:  # noqa: BLE001
+            pass
+    d = LOCAL_DIR / "months"
+    if d.exists():
+        out |= {x.name for x in d.iterdir() if x.is_dir()}
+    return sorted(out, reverse=True)
+
+
+def _report_month(proc, name):
+    try:
+        ds = sorted({l["date"] for l in L.read_report(proc, name)}, key=lambda d: d[6:10] + d[3:5] + d[:2])
+        return f"{ds[-1][6:10]}-{ds[-1][3:5]}" if ds else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def latest_month():
+    try:
+        m = json.loads(_get("latest", "meta.json") or b"{}")
+    except Exception:  # noqa: BLE001
+        return ""
+    if m.get("ym"):
+        return m["ym"]
+    rb = _get("latest", "report.xlsx")
+    return _report_month(rb, m.get("name", "report.xlsx")) if rb else ""
+
+
+def archive_latest_once():
+    """First run after this update: copy the current reports into their month archive so the month shows in the list."""
+    if st.session_state.get("_archived_once"):
+        return
+    st.session_state["_archived_once"] = True
+    ym = latest_month()
+    if not ym or ym in saved_months():
+        return
+    try:
+        for n in ("report.xlsx", "registration.xlsx", "rxmatch.xlsx", "referral_0.xlsx", "referral_1.xlsx"):
+            d = _get("latest", n)
+            if d is not None:
+                _put(ym, n, d)
+        m = json.loads(_get("latest", "meta.json") or b"{}")
+        m["ym"] = ym
+        _put(ym, "meta.json", json.dumps(m).encode())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def save_bundle(proc, proc_name, refs, reg=None, rx=None, copay=None):
+    """Save the reports in the month archive (months/YYYY-MM) and, when it is the newest month, as the page's current data."""
+    now = datetime.now(UAE)
+    ym = _report_month(proc, proc_name)
+    meta = {"name": proc_name, "uploaded_at": now.strftime("%d-%m-%Y %I:%M %p"), "ym": ym,
+            "refs": [n for _, n in refs], "reg": reg[1] if reg else "", "rx": rx[1] if rx else "", "copay": copay}
+    _lm = latest_month()
+    slots = ([ym] if ym else []) + (["latest"] if (not ym or not _lm or ym >= _lm) else [])
+    where = "S3" if _s3()[0] else "server"
+    try:
+        for slot in slots:
+            _put(slot, "report.xlsx", proc)
             for i, (data, _) in enumerate(refs):
-                s3.put_object(Bucket=bucket, Key=f"{S3_PREFIX}latest/referral_{i}.xlsx", Body=data)
+                _put(slot, f"referral_{i}.xlsx", data)
             if rx:
-                s3.put_object(Bucket=bucket, Key=S3_PREFIX + "latest/rxmatch.xlsx", Body=rx[0])
-                s3.put_object(Bucket=bucket, Key=f"{S3_PREFIX}history/{now:%Y-%m-%d}/{now:%H%M}_rxmatch_{rx[1]}", Body=rx[0])
+                _put(slot, "rxmatch.xlsx", rx[0])
             if reg:
-                s3.put_object(Bucket=bucket, Key=S3_PREFIX + "latest/registration.xlsx", Body=reg[0])
-                s3.put_object(Bucket=bucket, Key=f"{S3_PREFIX}history/{now:%Y-%m-%d}/{now:%H%M}_registration_{reg[1]}", Body=reg[0])
-            s3.put_object(Bucket=bucket, Key=S3_PREFIX + "latest/meta.json", Body=json.dumps(meta).encode())
-            s3.put_object(Bucket=bucket, Key=f"{S3_PREFIX}history/{now:%Y-%m-%d}/{now:%H%M}_{proc_name}", Body=proc)
-            for data, n in refs:
-                s3.put_object(Bucket=bucket, Key=f"{S3_PREFIX}history/{now:%Y-%m-%d}/{now:%H%M}_referral_{n}", Body=data)
-            return "S3", meta
-        except Exception as e:  # noqa: BLE001
-            st.warning(f"Could not save to S3 ({e}). Saved on the app server instead.")
-    LOCAL_DIR.mkdir(exist_ok=True)
-    (LOCAL_DIR / "report.xlsx").write_bytes(proc)
-    for i, (data, _) in enumerate(refs):
-        (LOCAL_DIR / f"referral_{i}.xlsx").write_bytes(data)
-    if reg:
-        (LOCAL_DIR / "registration.xlsx").write_bytes(reg[0])
-    if rx:
-        (LOCAL_DIR / "rxmatch.xlsx").write_bytes(rx[0])
-    (LOCAL_DIR / "meta.json").write_text(json.dumps(meta))
-    return "server", meta
+                _put(slot, "registration.xlsx", reg[0])
+            _put(slot, "meta.json", json.dumps(meta).encode())
+    except Exception as e:  # noqa: BLE001
+        st.warning(f"Could not save ({e}).")
+    return where, meta, ("latest" in slots), ym
 
 
 def _copay_key(ym):
@@ -337,31 +405,32 @@ def copay_sum(day_list, kind):
     return sum(vals) if vals else None
 
 
-def load_bundle():
-    s3, bucket = _s3()
-    if s3:
-        try:
-            meta = json.loads(s3.get_object(Bucket=bucket, Key=S3_PREFIX + "latest/meta.json")["Body"].read())
-            proc = s3.get_object(Bucket=bucket, Key=S3_PREFIX + "latest/report.xlsx")["Body"].read()
-            refs = [(s3.get_object(Bucket=bucket, Key=f"{S3_PREFIX}latest/referral_{i}.xlsx")["Body"].read(), n)
-                    for i, n in enumerate(meta.get("refs", []))]
-            reg = ((s3.get_object(Bucket=bucket, Key=S3_PREFIX + "latest/registration.xlsx")["Body"].read(), meta["reg"])
-                   if meta.get("reg") else None)
-            rx = ((s3.get_object(Bucket=bucket, Key=S3_PREFIX + "latest/rxmatch.xlsx")["Body"].read(), meta["rx"])
-                  if meta.get("rx") else None)
-            return proc, meta, refs, reg, rx
-        except Exception:  # noqa: BLE001
-            pass
+def load_bundle(slot="latest"):
     try:
-        meta = json.loads((LOCAL_DIR / "meta.json").read_text())
-        refs = [((LOCAL_DIR / f"referral_{i}.xlsx").read_bytes(), n) for i, n in enumerate(meta.get("refs", []))]
-        reg = ((LOCAL_DIR / "registration.xlsx").read_bytes(), meta["reg"]) if meta.get("reg") else None
-        rx = ((LOCAL_DIR / "rxmatch.xlsx").read_bytes(), meta["rx"]) if meta.get("rx") else None
-        return (LOCAL_DIR / "report.xlsx").read_bytes(), meta, refs, reg, rx
+        meta = json.loads(_get(slot, "meta.json") or b"null")
+        proc = _get(slot, "report.xlsx")
+        if not meta or proc is None:
+            return None, None, [], None, None
+        refs = [(_get(slot, f"referral_{i}.xlsx"), n) for i, n in enumerate(meta.get("refs", []))]
+        refs = [(d, n) for d, n in refs if d is not None]
+        reg = (_get(slot, "registration.xlsx"), meta["reg"]) if meta.get("reg") else None
+        rx = (_get(slot, "rxmatch.xlsx"), meta["rx"]) if meta.get("rx") else None
+        return proc, meta, refs, reg, rx
     except Exception:  # noqa: BLE001
         return None, None, [], None, None
 
 
+archive_latest_once()
+_months_saved = saved_months()
+_mopts = ["Latest upload"] + _months_saved
+_view = st.selectbox("Month", _mopts, index=_mopts.index(st.session_state.get("view_month", "Latest upload"))
+                     if st.session_state.get("view_month", "Latest upload") in _mopts else 0,
+                     format_func=lambda m: m if m == "Latest upload" else datetime.strptime(m, "%Y-%m").strftime("%B %Y") + " (saved)",
+                     help="Every month you upload is kept. Pick a past month to see its full scorecard again.")
+if st.session_state.get("view_loaded") != _view:
+    st.session_state["bundle"] = load_bundle("latest" if _view == "Latest upload" else _view)
+    st.session_state["view_loaded"] = _view
+    st.session_state["view_month"] = _view
 if "bundle" not in st.session_state or len(st.session_state["bundle"]) != 5:
     st.session_state["bundle"] = load_bundle()
 report_bytes, report_meta, ref_files, reg_file, rx_file = st.session_state["bundle"]
@@ -437,9 +506,11 @@ with up_col:
                     if not any((f_proc, f_ref_in, f_ref_out, f_reg, f_rx)):
                         st.toast(f"Copay saved for {f_cp_day:%d-%m-%Y}.")
                         st.rerun()
-                    where, meta_new = save_bundle(proc_b, proc_n, refs_in, reg_in, rx_in)
+                    where, meta_new, is_latest, ym_new = save_bundle(proc_b, proc_n, refs_in, reg_in, rx_in)
                     st.session_state["bundle"] = (proc_b, meta_new, refs_in, reg_in, rx_in)
-                    st.toast(f"Saved ({where}). Only the new files were replaced.")
+                    _v = "Latest upload" if is_latest else ym_new
+                    st.session_state["view_month"] = st.session_state["view_loaded"] = _v
+                    st.toast(f"Saved ({where})" + ("" if is_latest else f" in the {ym_new} archive") + ". Only the new files were replaced.")
                     st.rerun()
         if report_bytes is not None:
             have = [f"ProcedureDetails: {report_meta['name']}"]
