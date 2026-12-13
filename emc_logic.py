@@ -17,9 +17,9 @@ CONSULT = {
     "other": {"est": (56.0, "99212"), "new": (98.0, "99202")},    # all other insurers level 2
 }
 STD_CONSULT = {"99212": 56.0, "99213": 95.0, "99202": 98.0, "99203": 142.0, "99214": 142.0, "99204": 190.0}
-CASH_CONSULT = 75.0         # cash: consultation price before the package rule below
-CASH_PACKAGE = 80.0         # cash: the whole visit (consultation, labs, procedures, medicine) = 80 AED all included
-CASH_COPAY_MED = 0.30       # cash: medicine copay share taken out
+CASH_CONSULT = 36.0         # cash: consultation flat 36 AED
+# cash visit = actual price of everything: consultation 36, medicines at the non-Daman insurer price (no discount),
+# labs billed at 0 at the Daman price (full, no discount), procedures at the standard price
 FOLLOW_UP_BELOW = 30.0      # insurance consult billed under this = free / copay-only follow-up, left as billed
 LAB_COPAY = 0.20            # copay used when a zero-priced lab gets priced
 SKIP_SCORING = {"36415"}    # blood collection: part of the lab, not a ball
@@ -61,7 +61,7 @@ def deck_lab(code, lab_price):
     g = lab_price.get(code)
     return round(g * DECK_RATIO, 2) if g else None
 
-SHORT = {"85025": "CBC", "80061": "Lipid panel", "83036": "HbA1c", "82565": "Creatinine", "84520": "Urea",
+SHORT = {"99202": "Consultation (new)", "99203": "Consultation (new)", "99204": "Consultation (new)", "99212": "Consultation", "99213": "Consultation", "99214": "Consultation", "85025": "CBC", "80061": "Lipid panel", "83036": "HbA1c", "82565": "Creatinine", "84520": "Urea",
          "81001": "Urinalysis", "80051": "Electrolytes", "80069": "Renal panel", "84550": "Uric acid",
          "86140": "CRP", "80053": "CMP", "80076": "Liver panel", "36415": "Blood collection", "93000": "ECG",
          "96360": "IV drip, first hour", "96361": "IV drip, each extra hour", "96372": "IM / SC injection",
@@ -179,11 +179,21 @@ def correct(lines):
 
     def _mode(v):
         return max(set(v), key=lambda x: (v.count(x), x))
-    med_unit = dict(MED_OTHER)
+    med_unit = dict(MED_OTHER)          # non-Daman insurer price only (Nextcare, NGI, E Care ...), never Daman
     for k, v in seen.items():
         med_unit.setdefault(k, _mode(v))
-    for k, v in seen_daman.items():
-        med_unit.setdefault(k, _mode(v))
+
+    # Daman lab prices from this report (gross and insurance share), then the built-in Daman list
+    dm_g, dm_i = {}, {}
+    for l in lines:
+        if l["type"] in ("LAB", "RADIOLOGY") and "DAMAN" in l["insurance"].upper() and l["gross"] > 0:
+            dm_g.setdefault(l["code"], []).append(round(l["gross"], 2))
+            dm_i.setdefault(l["code"], []).append(round(l["ins"], 2))
+    daman_gross = {k: _mode(v) for k, v in dm_g.items()}
+    daman_ins = {k: _mode(v) for k, v in dm_i.items()}
+    for k, g in LAB_PRICES.items():
+        daman_gross.setdefault(k, float(g))
+        daman_ins.setdefault(k, round(g * (1 - LAB_COPAY), 2))
 
     proc_price = dict(PROC_PRICES)
     for l in lines:
@@ -216,32 +226,26 @@ def correct(lines):
         for l in ls:
             if l["type"] == "CONSULTATION" and l is not keep:
                 continue
-            c = dict(l)
+            c = dict(l, his=l["gross"])
             if v["cash"]:
                 # cash: price like other insurers, patient pays all
                 price = None
                 if l["type"] == "CONSULTATION" and l["gross"] > 0:
                     price = CASH_CONSULT
                 elif l["type"] in ("LAB", "RADIOLOGY"):
-                    price = deck_lab(l["code"], lab_price)
-                    if price is None and l["gross"] == 0:
-                        note("No price found (left at 0)", l["code"], 0, 0, item_name(l["code"], l["name"]))
+                    if l["gross"] == 0:
+                        price = daman_gross.get(l["code"])
+                        if price is None:
+                            note("No price found (left at 0)", l["code"], 0, 0, item_name(l["code"], l["name"]))
                 elif l["type"] == "PROCEDURE":
                     price = proc_price.get(l["code"])
                 elif l["type"] == "MEDICINES" and l["code"] in med_unit and l.get("qty", 0) > 0:
                     price = round(med_unit[l["code"]] * l["qty"], 2)
                 if price is not None and abs(price - l["gross"]) > 0.01:
-                    note("Cash priced as other insurers", l["code"], l["gross"], price, item_name(l["code"], l["name"]))
+                    note("Cash priced at actual price", l["code"], l["gross"], price, item_name(l["code"], l["name"]))
                     c.update(gross=price)
-                # runs for cash = what an insurer would pay: copay taken out like an insured visit
-                g = c["gross"]
-                if l["type"] == "CONSULTATION":
-                    val = g                 # cash consultation counts a flat 75
-                elif l["type"] == "MEDICINES":
-                    val = g * (1 - CASH_COPAY_MED)
-                else:                       # labs (deck price is already after copay) and procedures (no copay)
-                    val = g
-                c.update(pat=round(g - val, 2), ins=round(val, 2))
+                # runs for cash = the actual price of the visit
+                c.update(pat=0.0, ins=round(c["gross"], 2))
             elif l["type"] == "CONSULTATION" and l["gross"] >= FOLLOW_UP_BELOW:
                 is_new = l["code"].startswith("9920")
                 price, code = CONSULT["daman" if daman else "other"]["new" if is_new else "est"]
@@ -265,14 +269,14 @@ def correct(lines):
                     note("Procedure set to standard price", l["code"], l["ins"], std, item_name(l["code"], l["name"]))
                     c.update(gross=std, pat=0.0, ins=std)
             elif l["type"] in ("LAB", "RADIOLOGY") and l["gross"] == 0 and not daman:
-                dp = deck_lab(l["code"], lab_price)
+                dp = daman_ins.get(l["code"])
                 if dp:
                     c.update(gross=dp, pat=0.0, ins=dp)
-                    note("Non-Daman lab at 0 priced (deck price)", l["code"], 0, dp, item_name(l["code"], l["name"]))
+                    note("Non-Daman lab at 0 priced (Daman price)", l["code"], 0, dp, item_name(l["code"], l["name"]))
                 else:
                     note("No price found (left at 0)", l["code"], 0, 0, item_name(l["code"], l["name"]))
             elif l["type"] in ("LAB", "RADIOLOGY") and l["gross"] == 0:
-                lp = lab_price.get(l["code"])
+                lp = daman_gross.get(l["code"]) or lab_price.get(l["code"])
                 if lp:
                     pat = round(lp * LAB_COPAY, 2)
                     c.update(gross=lp, pat=pat, ins=round(lp - pat, 2))
@@ -281,17 +285,6 @@ def correct(lines):
                     note("No price found (left at 0)", l["code"], 0, 0, item_name(l["code"], l["name"]))
             v["lines"].append(c)
 
-        if v["cash"]:
-            # cash package: the whole visit is 80 AED all included, medicine too (services still shown and still score)
-            nonmed = list(v["lines"])
-            if nonmed:
-                for c in nonmed:
-                    c.update(list=c["ins"], ins=0.0, pkg=True)   # 'list' = normal service price, still shown
-                main = next((c for c in nonmed if c["type"] == "CONSULTATION"), nonmed[0])
-                main["ins"] = CASH_PACKAGE
-                if len(nonmed) > 1:
-                    note("Cash visit: 80 AED all included", v.get("emr", ""), 0, CASH_PACKAGE,
-                         " + ".join(item_name(c["code"], c["name"]) for c in nonmed))
         v["items"] = [c for c in v["lines"] if c["type"] in ("LAB", "RADIOLOGY", "PROCEDURE")
                       and c["code"] not in SKIP_SCORING]
         n = len(v["items"])
