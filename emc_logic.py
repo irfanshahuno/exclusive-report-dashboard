@@ -360,7 +360,8 @@ def read_registration(file_bytes, filename=""):
         out.append({"emr": emr, "visit_no": g(r, "VISIT NO"), "doctor": doc_name(g(r, "DOCTOR")),
                     "fm": "FAMILY" in g(r, "DEPARTMENT").upper(), "visit_type": g(r, "VISIT TYPE").upper(),
                     "insurance": g(r, "INSURANCE NAME"), "cash": g(r, "BILL TYPE").upper() == "CASH",
-                    "date": g(r, "REG:DATE")[:10], "name": g(r, "NAME"), "status": g(r, "STATUS").upper(), "card": g(r, "CARD NO").upper()})
+                    "date": g(r, "REG:DATE")[:10], "name": g(r, "NAME"), "status": g(r, "STATUS").upper(), "card": g(r, "CARD NO").upper(),
+                    "employer": g(r, "EMPLOYER NAME")})
     return out
 
 
@@ -448,6 +449,17 @@ def read_rxmatch(file_bytes, filename=""):
                 out["top_missed"].append({"name": str(row[m]), "use": str(row[m + 2] or ""), "times": num(row[m + 4]),
                                           "aed": num(row[m + 5]) if len(row) > m + 5 else 0.0})
     return out
+
+
+def company_name(raw):
+    """Employer from the Registration List, grouped: TIRHAL EMPLOYMENT L.L.C / LLC -> Tirhal."""
+    s = str(raw or "").strip()
+    u = s.upper()
+    if "TIRHAL" in u:
+        return "Tirhal"
+    if "PROFESS" in u and "SECUR" in u:
+        return "Professional Security Systems"
+    return s.title() if s else "No company"
 
 
 def team_doctor(raw):
