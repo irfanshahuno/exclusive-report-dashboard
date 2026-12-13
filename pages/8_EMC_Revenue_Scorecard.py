@@ -1096,8 +1096,8 @@ else:
         mtd = L.month_to_date(_lv) if len({x["date"] for x in _lv}) > 1 else None
     except Exception:  # noqa: BLE001
         mtd = None
-tab1, tab_mtd, tab2, tab3, tab_rx, tab4, tab5 = st.tabs(["Scorecard", "Month to date", "By insurance", "Labs and procedures",
-                                                         "Pharmacy", "Corrections", "Email"])
+tab1, tab_mtd, tab2, tab3, tab_rx, tab4, tab5, tab_cash = st.tabs(["Scorecard", "Month to date", "By insurance", "Labs and procedures",
+                                                                   "Pharmacy", "Corrections", "Email", "Cash patients"])
 
 # ---------------------------------------------------------------- scorecard
 with tab1:
@@ -1255,7 +1255,7 @@ with tab2:
 with tab3:
     st.markdown('<div class="note">Blood collection (36415) is part of the lab and is not counted as a ball. '
                 'Price = insurance share per item (copay out). The same item paid at a different price '
-                '(e.g. Almadallah tariff) shows on its own line. Cash patients count 80 AED for the whole visit, so their items add 0 runs here.</div>', unsafe_allow_html=True)
+                '(e.g. Almadallah tariff) shows on its own line. Cash patients count their actual price (consultation 36, labs at 0 at the Daman price, medicines at the non-Daman price).</div>', unsafe_allow_html=True)
     any_items = False
     for doc in sorted(doc_visits):
         rowsd = {}
@@ -2452,3 +2452,104 @@ with tab5:
 
 st.download_button("Download Excel", xlsx, file_name=fname, key="dl_bottom",
                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+# ---------------- Cash patients (management only) ----------------
+with tab_cash:
+    st.markdown('<div class="note">Cash patients, for management only. <b>Billed in HIS</b> = price on the HIS report. '
+                '<b>Actual</b> = consultation 36 · medicines at the non-Daman insurer price (Nextcare, NGI, E Care…, no discount) · '
+                'labs billed at 0 at the Daman price · procedures at the standard price. Actual is what counts as runs.</div>',
+                unsafe_allow_html=True)
+    _scope = st.radio("Show", ["Day / week on screen", "Whole report (month to date)"], horizontal=True, key="cash_scope")
+    _src = visits if _scope.startswith("Day") else all_visits
+    _names = {(r_["emr"], r_["date"]): r_.get("name", "") for r_ in (regs or [])}
+    _kind = {"CONSULTATION": "Consultation", "LAB": "Lab", "RADIOLOGY": "Radiology", "PROCEDURE": "Procedure", "MEDICINES": "Medicine"}
+    _lines, _vis = [], {}
+    for v_ in _src:
+        if not v_.get("cash") or v_.get("fu"):
+            continue
+        key_ = (v_["date"], v_.get("emr", ""))
+        vv = _vis.setdefault(key_, {"Date": v_["date"], "Patient": _names.get((v_.get("emr", ""), v_["date"]), ""), "EMR": v_.get("emr", ""),
+                                    "Doctor": v_["doctor"], "Invoices": [], "Given": [], "Billed in HIS": 0.0, "Actual": 0.0})
+        vv["Invoices"].append(str(v_["inv"]))
+        for c_ in v_["lines"]:
+            his_ = round(float(c_.get("his", c_["gross"])), 2)
+            act_ = round(float(c_["ins"]), 2)
+            nm_ = L.item_name(c_["code"], c_["name"])
+            vv["Given"].append(nm_ + (f' ×{int(c_["qty"])}' if c_["type"] == "MEDICINES" and c_.get("qty", 1) > 1 else ""))
+            vv["Billed in HIS"] += his_
+            vv["Actual"] += act_
+            _lines.append({"Date": v_["date"], "Patient": vv["Patient"], "EMR": vv["EMR"], "Doctor": v_["doctor"], "Invoice": str(v_["inv"]),
+                           "Type": _kind.get(c_["type"], c_["type"].title()), "Code": c_["code"], "Item": nm_, "Qty": c_.get("qty", 1),
+                           "Billed in HIS": his_, "Actual": act_, "Difference": round(act_ - his_, 2)})
+    if not _vis:
+        st.markdown('<div class="empty"><b>No cash patients</b> in this view.</div>', unsafe_allow_html=True)
+    else:
+        _dk = lambda d_: d_[6:10] + d_[3:5] + d_[:2]
+        vdf = pd.DataFrame([dict(x, Invoices=", ".join(x["Invoices"]), Given=" · ".join(x["Given"]),
+                                 **{"Billed in HIS": round(x["Billed in HIS"], 2), "Actual": round(x["Actual"], 2),
+                                    "Difference": round(x["Actual"] - x["Billed in HIS"], 2)}) for x in _vis.values()])
+        vdf = vdf.iloc[sorted(range(len(vdf)), key=lambda i: (_dk(vdf.iloc[i]["Date"]), vdf.iloc[i]["Doctor"]))]
+        ldf = pd.DataFrame(_lines)
+        _days = sorted(vdf["Date"].unique(), key=_dk)
+        _period = _days[0] if len(_days) == 1 else f"{_days[0]} to {_days[-1]}"
+        _b, _a = vdf["Billed in HIS"].sum(), vdf["Actual"].sum()
+        st.markdown(
+            f'<div class="kpis" style="grid-template-columns:repeat(4,1fr)">'
+            f'<div class="kpi"><div class="lbl">Cash patients</div><div class="val">{len(vdf)}</div><div class="sub">{_period}</div></div>'
+            f'<div class="kpi"><div class="lbl">Billed in HIS</div><div class="val">{_b:,.0f}</div><div class="sub">what the HIS report shows</div></div>'
+            f'<div class="kpi"><div class="lbl">Actual price</div><div class="val" style="color:#17553A">{_a:,.0f}</div><div class="sub">counted as runs</div></div>'
+            f'<div class="kpi"><div class="lbl">Difference</div><div class="val" style="color:{"#B3261E" if _a > _b else "#17553A"}">{_a - _b:+,.0f}</div>'
+            f'<div class="sub">actual − HIS</div></div></div>', unsafe_allow_html=True)
+        st.markdown('<div class="sec">By doctor</div>', unsafe_allow_html=True)
+        _bd = vdf.groupby("Doctor").agg(Patients=("EMR", "count"), **{"Billed in HIS": ("Billed in HIS", "sum"), "Actual": ("Actual", "sum")}).reset_index()
+        _bd["Difference"] = _bd["Actual"] - _bd["Billed in HIS"]
+        st.dataframe(_bd.round(2), hide_index=True, width="stretch")
+        st.markdown('<div class="sec">Who came · what was given · what it cost</div>', unsafe_allow_html=True)
+        st.dataframe(vdf[["Date", "Patient", "EMR", "Doctor", "Invoices", "Given", "Billed in HIS", "Actual", "Difference"]],
+                     hide_index=True, width="stretch")
+        with st.expander("Every line (item by item)"):
+            st.dataframe(ldf, hide_index=True, width="stretch")
+
+        def cash_xlsx():
+            from openpyxl import Workbook
+            from openpyxl.styles import Font, PatternFill, Alignment
+            wb_ = Workbook()
+            hf, hb = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1E6A49")
+            for title_, df_, widths in (("Visits", vdf[["Date", "Patient", "EMR", "Doctor", "Invoices", "Given", "Billed in HIS", "Actual", "Difference"]],
+                                         [12, 26, 12, 24, 16, 70, 14, 12, 12]),
+                                        ("Lines", ldf, [12, 26, 12, 24, 10, 12, 20, 40, 6, 14, 12, 12]),
+                                        ("By doctor", _bd.round(2), [26, 10, 14, 12, 12])):
+                ws_ = wb_.active if title_ == "Visits" else wb_.create_sheet(title_)
+                ws_.title = title_
+                ws_.append([f"EMC cash patients · {_period}"])
+                ws_["A1"].font = Font(bold=True, size=13)
+                ws_.append(["Actual = consultation 36 · medicines at non-Daman insurer price (no discount) · labs billed at 0 at Daman price · procedures at standard price"])
+                ws_.append(list(df_.columns))
+                for j_ in range(1, len(df_.columns) + 1):
+                    x_ = ws_.cell(row=3, column=j_)
+                    x_.font, x_.fill = hf, hb
+                for row_ in df_.itertuples(index=False):
+                    ws_.append(list(row_))
+                tot = ["Total"] + [""] * (len(df_.columns) - 1)
+                for j_, col_ in enumerate(df_.columns):
+                    if col_ in ("Billed in HIS", "Actual", "Difference", "Patients"):
+                        tot[j_] = round(float(df_[col_].sum()), 2)
+                ws_.append(tot)
+                for x_ in ws_[ws_.max_row]:
+                    x_.font = Font(bold=True)
+                for j_, w_ in enumerate(widths, start=1):
+                    ws_.column_dimensions[chr(64 + j_)].width = w_
+                for r_ in ws_.iter_rows(min_row=4):
+                    for x_ in r_:
+                        if isinstance(x_.value, float):
+                            x_.number_format = "#,##0.00"
+                        if title_ == "Visits" and x_.column == 6:
+                            x_.alignment = Alignment(wrap_text=True, vertical="top")
+                ws_.freeze_panes = "A4"
+            import io as _io
+            b_ = _io.BytesIO()
+            wb_.save(b_)
+            return b_.getvalue()
+        st.download_button("Download Excel", cash_xlsx(), file_name=f"EMC_Cash_Patients_{_period.replace(' ', '_')}.xlsx",
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="cash_dl")
