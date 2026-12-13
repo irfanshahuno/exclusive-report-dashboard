@@ -2456,21 +2456,38 @@ st.download_button("Download Excel", xlsx, file_name=fname, key="dl_bottom",
 
 # ---------------- Cash patients (management only) ----------------
 with tab_cash:
-    st.markdown('<div class="note">Cash patients, for management only. <b>Billed in HIS</b> = price on the HIS report. '
+    st.markdown('<div class="note"><b>Tirhal Employment</b> cash patients, for management only. <b>Billed in HIS</b> = price on the HIS report. '
                 '<b>Actual</b> = consultation 36 · medicines at the non-Daman insurer price (Nextcare, NGI, E Care…, no discount) · '
                 'labs billed at 0 at the Daman price · procedures at the standard price. Actual is what counts as runs.</div>',
                 unsafe_allow_html=True)
     _scope = st.radio("Show", ["Day / week on screen", "Whole report (month to date)"], horizontal=True, key="cash_scope")
     _src = visits if _scope.startswith("Day") else all_visits
     _names = {(r_["emr"], r_["date"]): r_.get("name", "") for r_ in (regs or [])}
+    _comp = {(r_["emr"], r_["date"]): L.company_name(r_.get("employer", "")) for r_ in (regs or []) if r_.get("cash")}
+    _comp_list = sorted({_comp.get((v_.get("emr", ""), v_["date"]), "No company") for v_ in _src if v_.get("cash") and not v_.get("fu")},
+                        key=lambda c_: (c_ != "Tirhal", c_ == "No company", c_))
+    if not regs:
+        st.info("Upload the Registration List to see each cash patient's company (Tirhal etc.).")
+    _pick = "Tirhal"
+    _others = {}
+    for v_ in _src:
+        if v_.get("cash") and not v_.get("fu"):
+            _cn0 = _comp.get((v_.get("emr", ""), v_["date"]), "No company")
+            if _cn0 != _pick:
+                o_ = _others.setdefault(_cn0, {"keys": set(), "his": 0.0})
+                o_["keys"].add((v_.get("emr", ""), v_["date"]))
+                o_["his"] += sum(float(c_.get("his", c_["gross"])) for c_ in v_["lines"])
     _kind = {"CONSULTATION": "Consultation", "LAB": "Lab", "RADIOLOGY": "Radiology", "PROCEDURE": "Procedure", "MEDICINES": "Medicine"}
     _lines, _vis = [], {}
     for v_ in _src:
         if not v_.get("cash") or v_.get("fu"):
             continue
+        _cn = _comp.get((v_.get("emr", ""), v_["date"]), "No company")
+        if _cn != _pick:
+            continue
         key_ = (v_["date"], v_.get("emr", ""))
         vv = _vis.setdefault(key_, {"Date": v_["date"], "Patient": _names.get((v_.get("emr", ""), v_["date"]), ""), "EMR": v_.get("emr", ""),
-                                    "Doctor": v_["doctor"], "Invoices": [], "Given": [], "Billed in HIS": 0.0, "Actual": 0.0})
+                                    "Company": _cn, "Doctor": v_["doctor"], "Invoices": [], "Given": [], "Billed in HIS": 0.0, "Actual": 0.0})
         vv["Invoices"].append(str(v_["inv"]))
         for c_ in v_["lines"]:
             his_ = round(float(c_.get("his", c_["gross"])), 2)
@@ -2479,11 +2496,11 @@ with tab_cash:
             vv["Given"].append(nm_ + (f' ×{int(c_["qty"])}' if c_["type"] == "MEDICINES" and c_.get("qty", 1) > 1 else ""))
             vv["Billed in HIS"] += his_
             vv["Actual"] += act_
-            _lines.append({"Date": v_["date"], "Patient": vv["Patient"], "EMR": vv["EMR"], "Doctor": v_["doctor"], "Invoice": str(v_["inv"]),
+            _lines.append({"Date": v_["date"], "Patient": vv["Patient"], "EMR": vv["EMR"], "Company": _cn, "Doctor": v_["doctor"], "Invoice": str(v_["inv"]),
                            "Type": _kind.get(c_["type"], c_["type"].title()), "Code": c_["code"], "Item": nm_, "Qty": c_.get("qty", 1),
                            "Billed in HIS": his_, "Actual": act_, "Difference": round(act_ - his_, 2)})
     if not _vis:
-        st.markdown('<div class="empty"><b>No cash patients</b> in this view.</div>', unsafe_allow_html=True)
+        st.markdown('<div class="empty"><b>No Tirhal patients</b> in this view (upload the Registration List to see companies).</div>', unsafe_allow_html=True)
     else:
         _dk = lambda d_: d_[6:10] + d_[3:5] + d_[:2]
         vdf = pd.DataFrame([dict(x, Invoices=", ".join(x["Invoices"]), Given=" · ".join(x["Given"]),
@@ -2496,7 +2513,7 @@ with tab_cash:
         _b, _a = vdf["Billed in HIS"].sum(), vdf["Actual"].sum()
         st.markdown(
             f'<div class="kpis" style="grid-template-columns:repeat(4,1fr)">'
-            f'<div class="kpi"><div class="lbl">Cash patients</div><div class="val">{len(vdf)}</div><div class="sub">{_period}</div></div>'
+            f'<div class="kpi"><div class="lbl">{E(_pick)}</div><div class="val">{len(vdf)}</div><div class="sub">{_period}</div></div>'
             f'<div class="kpi"><div class="lbl">Billed in HIS</div><div class="val">{_b:,.0f}</div><div class="sub">what the HIS report shows</div></div>'
             f'<div class="kpi"><div class="lbl">Actual price</div><div class="val" style="color:#17553A">{_a:,.0f}</div><div class="sub">counted as runs</div></div>'
             f'<div class="kpi"><div class="lbl">Difference</div><div class="val" style="color:{"#B3261E" if _a > _b else "#17553A"}">{_a - _b:+,.0f}</div>'
@@ -2506,7 +2523,7 @@ with tab_cash:
         _bd["Difference"] = _bd["Actual"] - _bd["Billed in HIS"]
         st.dataframe(_bd.round(2), hide_index=True, width="stretch")
         st.markdown('<div class="sec">Who came · what was given · what it cost</div>', unsafe_allow_html=True)
-        st.dataframe(vdf[["Date", "Patient", "EMR", "Doctor", "Invoices", "Given", "Billed in HIS", "Actual", "Difference"]],
+        st.dataframe(vdf[["Date", "Patient", "EMR", "Company", "Doctor", "Invoices", "Given", "Billed in HIS", "Actual", "Difference"]],
                      hide_index=True, width="stretch")
         with st.expander("Every line (item by item)"):
             st.dataframe(ldf, hide_index=True, width="stretch")
@@ -2516,13 +2533,13 @@ with tab_cash:
             from openpyxl.styles import Font, PatternFill, Alignment
             wb_ = Workbook()
             hf, hb = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1E6A49")
-            for title_, df_, widths in (("Visits", vdf[["Date", "Patient", "EMR", "Doctor", "Invoices", "Given", "Billed in HIS", "Actual", "Difference"]],
-                                         [12, 26, 12, 24, 16, 70, 14, 12, 12]),
-                                        ("Lines", ldf, [12, 26, 12, 24, 10, 12, 20, 40, 6, 14, 12, 12]),
+            for title_, df_, widths in (("Visits", vdf[["Date", "Patient", "EMR", "Company", "Doctor", "Invoices", "Given", "Billed in HIS", "Actual", "Difference"]],
+                                         [12, 26, 12, 16, 24, 16, 70, 14, 12, 12]),
+                                        ("Lines", ldf, [12, 26, 12, 16, 24, 10, 12, 20, 40, 6, 14, 12, 12]),
                                         ("By doctor", _bd.round(2), [26, 10, 14, 12, 12])):
                 ws_ = wb_.active if title_ == "Visits" else wb_.create_sheet(title_)
                 ws_.title = title_
-                ws_.append([f"EMC cash patients · {_period}"])
+                ws_.append([f"EMC cash patients · {_pick} · {_period}"])
                 ws_["A1"].font = Font(bold=True, size=13)
                 ws_.append(["Actual = consultation 36 · medicines at non-Daman insurer price (no discount) · labs billed at 0 at Daman price · procedures at standard price"])
                 ws_.append(list(df_.columns))
@@ -2544,12 +2561,17 @@ with tab_cash:
                     for x_ in r_:
                         if isinstance(x_.value, float):
                             x_.number_format = "#,##0.00"
-                        if title_ == "Visits" and x_.column == 6:
+                        if title_ == "Visits" and x_.column == 7:
                             x_.alignment = Alignment(wrap_text=True, vertical="top")
                 ws_.freeze_panes = "A4"
             import io as _io
             b_ = _io.BytesIO()
             wb_.save(b_)
             return b_.getvalue()
-        st.download_button("Download Excel", cash_xlsx(), file_name=f"EMC_Cash_Patients_{_period.replace(' ', '_')}.xlsx",
+        st.download_button("Download Excel", cash_xlsx(), file_name=f"EMC_Cash_{_pick.replace(' ', '_')}_{_period.replace(' ', '_')}.xlsx",
                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="cash_dl")
+    if _others:
+        _ot = sorted(_others.items(), key=lambda kv: -len(kv[1]["keys"]))
+        st.markdown('<div class="sec">Other cash companies (not included above)</div><div class="note">'
+                    + " · ".join(f'<b>{E(k)}</b> {len(o["keys"])} patients (HIS {o["his"]:,.0f})' for k, o in _ot)
+                    + '</div>', unsafe_allow_html=True)
