@@ -628,7 +628,8 @@ def pharmacy_capture(visits, claims, regs, dates):
             serv = [item_name(c["code"], c["name"]) for c in v["lines"] if c["type"] in ("LAB", "RADIOLOGY", "PROCEDURE")
                     and c["code"] not in SKIP_SCORING]
             out["lost"].append({"date": v["date"], "doctor": v["doctor"], "patient": r_.get("name", ""), "emr": v.get("emr", ""),
-                                "mobile": r_.get("mobile", ""), "insurance": v["insurance"], "invoice": v["inv"],
+                                "mobile": r_.get("mobile", ""), "company": (r_.get("employer") or "").strip().title(),
+                                "insurance": v["insurance"], "invoice": v["inv"],
                                 "medicines": " · ".join(meds) or "none on EMC bill", "services": " · ".join(serv) or "consultation only"})
     t = {"PATIENTS WITH RX": float(len(base)), "FILLED AT PHARMACY": float(sum(1 for v in base if (v.get("emr", ""), v["date"]) in filled)),
          "MEDICINES PRESCRIBED": 0.0, "MEDICINES GIVEN": float(sum(c["meds"] for cs in filled.values() for c in cs)), "MISSED VALUE": 0.0}
