@@ -988,8 +988,9 @@ def rx_line_html(doctor):
         return (f'<div class="rxbox"><div class="amt"><b>AED {r["payer"]:,.0f}</b><span>💊 Pharmacy · insurance</span></div>'
                 f'<div class="{"ok" if fill >= RX_TARGET else "bad"}"><b>{int(r["filled"])}/{int(r["patients"])} · {fill:.0%}</b><span>Filled here</span></div>'
                 f'<div class="{"ok" if not lost else "bad"}"><b>{lost}</b><span>Not filled / pending</span></div></div>'
-                f'<div class="made" style="margin-top:4px;line-height:2"><span class="nc b">{r["patients"] + r.get("cash", 0) + r.get("fu", 0)} visits</span> = <span class="nc">{r["patients"]} insured</span> '
-                f'(<span class="nc g">{int(r["filled"])} filled</span> + <span class="nc r">{lost} not filled</span>) + <span class="nc">{r.get("cash", 0)} cash</span> + <span class="nc">{r.get("fu", 0)} free follow-ups</span></div>')
+                f'<div class="made" style="margin-top:4px;line-height:2"><span class="nc b">{r["patients"] + r.get("cash", 0) + r.get("fu", 0) + r.get("nc", 0)} visits</span> = <span class="nc">{r["patients"]} insured</span> '
+                f'(<span class="nc g">{int(r["filled"])} filled</span> + <span class="nc r">{lost} not filled</span>) + <span class="nc">{r.get("cash", 0)} cash</span> + <span class="nc">{r.get("fu", 0)} free follow-ups</span>'
+                + (f' + <span class="nc">{r["nc"]} {E(rx.get("nc_label", ""))} (not with our pharmacy)</span>' if r.get("nc") else "") + '</div>')
     return (f'<div class="rxline {cls}">💊 Pharmacy: <b>{int(r["filled"])} / {int(r["patients"])} filled ({fill:.0%})</b>'
             f' · meds given {given:.0%} · <b>{int(r["missed"])}</b> missed · {int(r["patients"] - r["filled"])} patients lost</div>')
 
@@ -1107,7 +1108,8 @@ if rx and rx["totals"]["PATIENTS WITH RX"]:
                   + f'<div class="val" style="font-size:26px;margin-top:8px;">{int(_t["FILLED AT PHARMACY"])} <small>/ {int(_t["PATIENTS WITH RX"])} insured filled · {_fill:.0%}</small></div>'
                   f'<div class="sub" style="line-height:2"><span class="nc b">{rx["visits_n"]} visits</span> = <span class="nc">{int(_t["PATIENTS WITH RX"])} insured</span> '
                   f'(<span class="nc g">{int(_t["FILLED AT PHARMACY"])} filled</span> + <span class="nc r">{_lost} not filled / pending</span>)'
-                  f' + <span class="nc">{rx["cash_n"]} cash</span> + <span class="nc">{rx["fu_n"]} free follow-ups</span></div>'
+                  f' + <span class="nc">{rx["cash_n"]} cash</span> + <span class="nc">{rx["fu_n"]} free follow-ups</span>'
+                  + (f' + <span class="nc">{rx["nc_n"]} {E(rx["nc_label"])} (not with our pharmacy)</span>' if rx.get("nc_n") else "") + '</div>'
                   f'<div class="sub">Cash and follow-ups not checked (cash sales are not in the pharmacy report)'
                   + (f' · {len(rx["late"])} Rx for earlier visits' if rx["late"] else "") + (f' · {len(rx["not_emc"])} not EMC' if rx["not_emc"] else "") + '</div>'
                   f'<span class="gapline {"gg" if _fill >= RX_TARGET else "gb"}">{_lost} not filled · target 100%</span></div>')
@@ -1556,7 +1558,9 @@ with tab_rx:
         st.markdown('<div class="sec">By insurer</div>' + rxc_rows(rx["insurers"], "Insurer"), unsafe_allow_html=True)
         if rx["lost"]:
             st.markdown(f'<div class="sec">Not filled / pending – insured patients with no pharmacy claim ({len(rx["lost"])})</div>', unsafe_allow_html=True)
-            st.dataframe(pd.DataFrame(rx["lost"]).rename(columns={"doctor": "Doctor", "insurance": "Insurance", "emr": "EMR", "date": "Date"})
+            st.dataframe(pd.DataFrame(rx["lost"]).rename(columns={"doctor": "Doctor", "insurance": "Insurance", "emr": "EMR", "date": "Date",
+                                                                 "patient": "Patient", "mobile": "Mobile"})
+                         [["Doctor", "Patient", "Mobile", "Insurance", "EMR", "Date"]]
                          .sort_values(["Doctor", "Insurance"]), hide_index=True, width="stretch")
         if rx["late"]:
             _lt = pd.DataFrame(rx["late"])
@@ -2184,7 +2188,8 @@ def _email_html(only=None, safe=False):
                       f'<span style="line-height:2">{_nc(str(rx["visits_n"]) + " visits", "b")} = {_nc(str(int(rx["totals"]["PATIENTS WITH RX"])) + " insured")} '
                       f'({_nc(str(int(rx["totals"]["FILLED AT PHARMACY"])) + " filled", "g")} + '
                       f'{_nc(str(int(rx["totals"]["PATIENTS WITH RX"] - rx["totals"]["FILLED AT PHARMACY"])) + " not filled / pending", "r")}) + '
-                      f'{_nc(str(rx["cash_n"]) + " cash")} + {_nc(str(rx["fu_n"]) + " free follow-ups")}</span>'
+                      f'{_nc(str(rx["cash_n"]) + " cash")} + {_nc(str(rx["fu_n"]) + " free follow-ups")}'
+                      + (f' + {_nc(str(rx["nc_n"]) + " " + rx["nc_label"] + " (not with our pharmacy)")}' if rx.get("nc_n") else "") + '</span>'
                       + (f'<br>{len(rx["late"])} Rx for earlier visits' if rx["late"] else "") + (f' · {len(rx["not_emc"])} not EMC' if rx["not_emc"] else ""),
                       gap_pill(rx["totals"]["FILLED AT PHARMACY"], rx["totals"]["PATIENTS WITH RX"]))
                   if rx and rx["totals"]["PATIENTS WITH RX"] and rx.get("mode") == "claims" else
@@ -2443,9 +2448,10 @@ def _email_html(only=None, safe=False):
                            f'<td width="25%" bgcolor="{SOFT}" style="background:{SOFT};border-radius:10px;padding:8px 10px;">'
                            f'<div style="font:bold 20px Arial,sans-serif;color:{"#1E7A45" if r["filled"] >= r["patients"] else "#B3261E"};">{int(r["patients"] - r["filled"])}</div>'
                            f'<div style="font-size:10px;color:{MUT};letter-spacing:1px;text-transform:uppercase;">Not filled / pending</div></td></tr></table>'
-                           f'<div style="font-size:12px;color:{MUT};padding-top:4px;line-height:2;">{_nc(str(r["patients"] + r.get("cash", 0) + r.get("fu", 0)) + " visits", "b")} = {_nc(str(r["patients"]) + " insured")} '
+                           f'<div style="font-size:12px;color:{MUT};padding-top:4px;line-height:2;">{_nc(str(r["patients"] + r.get("cash", 0) + r.get("fu", 0) + r.get("nc", 0)) + " visits", "b")} = {_nc(str(r["patients"]) + " insured")} '
                            f'({_nc(str(int(r["filled"])) + " filled", "g")} + {_nc(str(int(r["patients"] - r["filled"])) + " not filled", "r")}) + '
-                           f'{_nc(str(r.get("cash", 0)) + " cash")} + {_nc(str(r.get("fu", 0)) + " free follow-ups")}</div>')
+                           f'{_nc(str(r.get("cash", 0)) + " cash")} + {_nc(str(r.get("fu", 0)) + " free follow-ups")}'
+                           + (f' + {_nc(str(r["nc"]) + " " + rx.get("nc_label", "") + " (not with our pharmacy)")}' if r.get("nc") else "") + '</div>')
                            if r and r["patients"] and not safe and rx.get("mode") == "claims" else
                            (f'<table {T} width="100%" style="margin-top:8px;"><tr><td bgcolor="{"#E2F3E8" if r["filled"] >= r["patients"] else "#FBE4E1"}" '
                            f'style="background:{"#E2F3E8" if r["filled"] >= r["patients"] else "#FBE4E1"};color:{"#17553A" if r["filled"] >= r["patients"] else "#8E1F18"};'
