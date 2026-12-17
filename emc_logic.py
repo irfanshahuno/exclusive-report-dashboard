@@ -16,6 +16,7 @@ CONSULT = {
     "daman": {"est": (95.0, "99213"), "new": (142.0, "99203")},   # Daman always level 3
     "other": {"est": (56.0, "99212"), "new": (98.0, "99202")},    # all other insurers level 2
 }
+DAMAN_LEVEL2_DOCTORS = {"Dr. Muhammad Dawood Khan"}   # these doctors' Daman consultations stay level 2 (99212 / 99202)
 STD_CONSULT = {"99212": 56.0, "99213": 95.0, "99202": 98.0, "99203": 142.0, "99214": 142.0, "99204": 190.0}
 CASH_CONSULT = 36.0         # cash: consultation flat 36 AED
 # cash visit = actual price of everything: consultation 36, medicines at the non-Daman insurer price (no discount),
@@ -248,7 +249,8 @@ def correct(lines):
                 c.update(pat=0.0, ins=round(c["gross"], 2))
             elif l["type"] == "CONSULTATION" and l["gross"] >= FOLLOW_UP_BELOW:
                 is_new = l["code"].startswith("9920")
-                price, code = CONSULT["daman" if daman else "other"]["new" if is_new else "est"]
+                lvl3 = daman and v["doctor"] not in DAMAN_LEVEL2_DOCTORS
+                price, code = CONSULT["daman" if lvl3 else "other"]["new" if is_new else "est"]
                 # only the LEVEL is corrected; a payer's own tariff (e.g. Almadallah 80%) is kept
                 std_old = STD_CONSULT.get(l["code"])
                 if l["code"] != code and std_old:
@@ -260,7 +262,7 @@ def correct(lines):
                         pat = round(price * 0.2, 2)
                     else:
                         pat = min(l["pat"], price)
-                    note("Daman consultation set to level 3" if daman else "Consultation set to level 2",
+                    note("Daman consultation set to level 3" if lvl3 else "Daman consultation set to level 2" if daman else "Consultation set to level 2",
                          f'{l["code"]} → {code}', l["gross"], price)
                     c.update(code=code, gross=price, pat=pat, ins=round(price - pat, 2))
             elif l["type"] == "PROCEDURE" and proc_price.get(l["code"]):
@@ -363,6 +365,18 @@ def read_registration(file_bytes, filename=""):
                     "date": g(r, "REG:DATE")[:10], "name": g(r, "NAME"), "status": g(r, "STATUS").upper(), "card": g(r, "CARD NO").upper(),
                     "employer": g(r, "EMPLOYER NAME")})
     return out
+
+
+PENDING_STAGES = ["Waiting", "With nurse", "Doctor to close", "Reception to close"]
+
+
+def pending_stage(status):
+    """HIS Registration status -> pending stage. Nurse/Doctor (Pending) = registered, not called in yet."""
+    s = (status or "").upper()
+    if "PENDING" in s:
+        return "Waiting"
+    first = s.split(" ")[0]
+    return {"NURSE": "With nurse", "DOCTOR": "Doctor to close", "BILL": "Reception to close"}.get(first, s.title())
 
 
 def open_files(regs):
