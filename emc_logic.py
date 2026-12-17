@@ -30,9 +30,9 @@ SKIP_SCORING = {"36415"}    # blood collection: part of the lab, not a ball
 TARGETS = {"gp": {"balls": 34, "scoring": 22, "runs": 3639},
            "fm": {"balls": 30, "scoring": 22, "runs": 3997}}
 # The team the clinic plans for. A doctor with no patients in the report still shows (0 · 34 short).
-# "GP vacancy" = the place left by Dr. Mahedi until a new GP joins.
+# The GP place left by Dr. Mahedi is now filled by Dr. Muhammad Dawood Khan (no vacancy).
 TEAM = [("Dr. Sana Ullah Afridi", False), ("Dr. Ershadul Alam", False), ("Dr. Syed Bilal Haider", False),
-        ("Dr. Saad Habib", False), ("GP vacancy", False), ("Dr. Sant Das", True)]
+        ("Dr. Saad Habib", False), ("Dr. Muhammad Dawood Khan", False), ("Dr. Sant Das", True)]
 VACANCY = "GP vacancy"
 # Team target a day: 5 GP x 34 = 170 GP visits + 30 Family Medicine patients who come as GP referrals = 200
 PACE = {"12 PM": 0.25, "4 PM": 0.50, "8 PM": 0.75, "Closing": 1.00}
