@@ -15,6 +15,15 @@ for _p in (Path(__file__).resolve().parent, Path(__file__).resolve().parents[1])
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 import emc_logic as L  # noqa: E402
+import importlib as _il  # noqa: E402
+# Streamlit keeps imported modules in memory; reload emc_logic when the file on GitHub has changed
+try:
+    _lm_mtime = Path(L.__file__).stat().st_mtime
+    if getattr(L, "_loaded_mtime", None) != _lm_mtime:
+        L = _il.reload(L)
+        L._loaded_mtime = _lm_mtime
+except Exception:  # noqa: BLE001
+    pass
 
 st.set_page_config(page_title="EMC Revenue Scorecard", page_icon="🏏", layout="wide")
 
@@ -157,6 +166,12 @@ h1,h2,h3{font-family:'Barlow Semi Condensed', 'Arial Narrow', sans-serif !import
 .ball{cursor:default;}
 .tag4{color:var(--four); font-weight:700;} .tag6{color:var(--pitch); font-weight:700;}
 .sl{display:grid; gap:8px; padding:4px 0 6px;}
+.bP{background:#FFFFFF; color:#9A6200; border:1.5px dashed #E0A526;}
+.stats.s7{grid-template-columns:repeat(7,1fr);}
+.stat.pend{background:#FFF3D6; box-shadow:inset 0 0 0 2px #E0A526;} .stat.pend b,.stat.pend span{color:#9A6200;} .stat.pend span{font-weight:700;}
+.pline{background:#FFF8E6; border:1px solid #F1D79A; border-radius:10px; padding:8px 12px; font-size:12.5px; color:#6B4A00; margin-top:10px; line-height:1.9;}
+.pline b{color:#9A6200;} .pchip{display:inline-block; background:#fff; border:1px solid #F1D79A; border-radius:6px; padding:0 7px; margin:0 2px; font-weight:700; white-space:nowrap;}
+.pgap{display:inline-block; background:#FFF3D6; color:#9A6200; border-radius:6px; padding:0 7px; font-size:12px; font-weight:700; margin-left:4px;}
 .bF{background:#FFFFFF; color:#9AA79F; border:1.5px dashed #C3CCC5;}
 .bR{background:#7D8A83; color:#fff;} .bX{background:#E07B39; color:#fff;}
 .ball.warn{box-shadow:0 0 0 2px #fff, 0 0 0 4px #D62D20;}
@@ -422,10 +437,12 @@ def load_bundle(slot="latest"):
 
 archive_latest_once()
 _months_saved = saved_months()
-_mopts = ["Latest upload"] + _months_saved
+_lm_now = latest_month()
+_mopts = ["Latest upload"] + [m for m in _months_saved if m != _lm_now]
 _view = st.selectbox("Month", _mopts, index=_mopts.index(st.session_state.get("view_month", "Latest upload"))
                      if st.session_state.get("view_month", "Latest upload") in _mopts else 0,
-                     format_func=lambda m: m if m == "Latest upload" else datetime.strptime(m, "%Y-%m").strftime("%B %Y") + " (saved)",
+                     format_func=lambda m: ((datetime.strptime(_lm_now, "%Y-%m").strftime("%B %Y") + " · latest upload") if (m == "Latest upload" and _lm_now)
+                                           else m if m == "Latest upload" else datetime.strptime(m, "%Y-%m").strftime("%B %Y") + " (saved)"),
                      help="Every month you upload is kept. Pick a past month to see its full scorecard again.")
 if st.session_state.get("view_loaded") != _view:
     st.session_state["bundle"] = load_bundle("latest" if _view == "Latest upload" else _view)
@@ -590,23 +607,23 @@ visits, logdf, dates = L.correct(lines)
 fu_added = L.add_free_followups(visits, regs) if regs else 0
 open_regs = L.open_files(regs) if regs else []
 if open_regs:
-    _who = {"BILL": "Reception", "NURSE": "Nurse", "DOCTOR": "Doctor"}
     _od = {}
     for r_ in open_regs:
-        k_ = _who.get(r_["status"], r_["status"].title())
+        k_ = L.pending_stage(r_["status"])
         _od[k_] = _od.get(k_, 0) + 1
+    _who = {}
     _docs = {}
     for r_ in open_regs:
         if r_["status"] == "DOCTOR":
             _docs[r_["doctor"] or "No doctor"] = _docs.get(r_["doctor"] or "No doctor", 0) + 1
-    open_txt = (f'{len(open_regs)} files not closed yet</b> · to close: '
-                + " · ".join(f"{k} {n}" for k, n in sorted(_od.items(), key=lambda x: -x[1]))
+    open_txt = (f'{len(open_regs)} pending</b> (registered, not billed yet) · '
+                + " · ".join(f"{k} {_od[k]}" for k in L.PENDING_STAGES if k in _od)
                 + (" (" + ", ".join(f"{k} {n}" for k, n in _docs.items()) + ")" if _docs else ""))
     _last = max((r_["date"] for r_ in regs), key=lambda d_: d_[6:10] + d_[3:5] + d_[:2], default="")
     _old = [r_ for r_ in open_regs if r_["date"] != _last]
     if _old:
         open_txt += " · <b>" + str(len(_old)) + " from earlier days</b>: " + ", ".join(
-            f'{r_["date"][:5]} {_who.get(r_["status"], r_["status"].title())} ({r_["doctor"]}, EMR {r_["emr"]})' for r_ in _old)
+            f'{r_["date"][:5]} {L.pending_stage(r_["status"])} ({r_["doctor"]}, EMR {r_["emr"]})' for r_ in _old)
 else:
     open_txt = ""
 ref_matched = L.apply_referrals(visits, refs) if refs else 0
@@ -647,6 +664,25 @@ if len(dates) > 1:
         dates = [day_pick]
 # pharmacy claims report: match to the EMC visits now on screen (EMC doctors only)
 rx_note = ""
+_dset = set(dates)
+PENDING = {}
+for r_ in (open_regs if regs else []):
+    if r_["date"] in _dset:
+        PENDING.setdefault(r_["doctor"], []).append(r_)
+
+
+def pending_counts(doc):
+    out_ = {}
+    for r_ in PENDING.get(doc, []):
+        k_ = L.pending_stage(r_["status"])
+        out_[k_] = out_.get(k_, 0) + 1
+    return [(k_, out_[k_]) for k_ in L.PENDING_STAGES if k_ in out_] + [(k_, n_) for k_, n_ in out_.items() if k_ not in L.PENDING_STAGES]
+
+
+def pending_ball_html(r_):
+    return (f'<i class="ball bP" title="{E("Pending · " + L.pending_stage(r_["status"]) + " · EMR " + str(r_["emr"]) + " · " + r_["date"])}">P</i>')
+
+
 CP_EMC = copay_sum(dates, "emc") if dates else None
 CP_PH = copay_sum(dates, "pharmacy") if dates else None
 if rx and "claims" in rx:
@@ -1197,6 +1233,12 @@ with tab1:
             continue
         vs = doc_visits.get(key, [])
         strip = day_chips_html(vs, "(FM)" in str(d["Doctor"])) if MULTI else "".join(ball_html(v) for v in vs)
+        _pend = PENDING.get(key, [])
+        strip += "".join(pending_ball_html(r_) for r_ in _pend)
+        _pc = pending_counts(key)
+        pend_line = (f'<div class="pline">⏳ <b>{len(_pend)} pending</b> (registered, not billed yet · no revenue until closed): '
+                     + " ".join(f'<span class="pchip">{E(k_)} {n_}</span>' for k_, n_ in _pc)
+                     + f'<br>Registered {int(d["Balls"]) + len(_pend)} = {int(d["Balls"])} billed + {len(_pend)} pending</div>') if _pend else ""
         rv = [v for v in vs if v.get("ref")]
         if rv:
             dest = {}
@@ -1224,19 +1266,21 @@ with tab1:
             <span class="pill p-{st_cls}" title="ON TRACK = runs and scoring at pace · CLOSE = runs at 80% of pace or more · BEHIND = under 80%">{STATUS_LABEL.get(st_cls, E(str(d["Status"])))}</span></div>
           <div class="score"><span class="runs">{fmt(d["Runs"])}</span><span class="of">runs of {fmt(d["Runs needed"])} needed by {E(check)} · {d["% of day"]}% of {"target" if MULTI else "day target"}</span></div>
           <div class="bar"><i style="width:{min(ratio,1)*100:.0f}%"></i></div>
-          <div class="stats">
+          <div class="stats{" s7" if regs else ""}">
             <div class="stat"><b>{d["Balls"]}<small>/{int(d["Balls target"])}</small></b><span>Balls</span></div>
             <div class="stat"><b>{d["Dots"]}</b><span>Dots</span></div>
             <div class="stat r"><b>{d["Referrals"]}</b><span>Referral</span></div>
             <div class="stat f"><b>{d["4s"]}</b><span>4s</span></div>
             <div class="stat s"><b>{d["6s"]}</b><span>6s</span></div>
             <div class="stat"><b>{d["Scoring"]}</b><span>Scoring</span></div>
+            {f'<div class="stat{" pend" if _pend else ""}"><b>{len(_pend)}</b><span>Pending</span></div>' if regs else ""}
           </div>
           <div class="gaps">
-            {gap_box_html(*gap(d["Balls"], d["Balls target"]), f'Patients vs {int(d["Balls target"])}')}
+            {gap_box_html(*gap(d["Balls"], d["Balls target"]), f'Patients vs {int(d["Balls target"])}' + (f'<span class="pgap">{len(_pend)} pending</span>' if _pend else ""))}
             {gap_box_html(*gap(d["Runs"], d["Runs target (day)"]), f'Revenue vs {fmt(d["Runs target (day)"])}')}
           </div>
           {empty_note(d) or f'<div class="strip">{strip}</div><div class="made chips-row">{made}</div>'}
+          {pend_line}
           {f'<div class="made">{ref_line}</div>' if ref_line else ""}
           {f'<div class="made">Free follow-ups: <b>{int(d["Follow-ups"])}</b> (no bill, counted in dots)</div>' if d.get("Follow-ups") else ""}
           {f'<div class="monthline">{month_doc_line(key)}</div>' if (MONTH and not MULTI and month_doc_line(key)) else ""}
@@ -1247,7 +1291,8 @@ with tab1:
     st.markdown(f'<div class="docs">{cards}</div>', unsafe_allow_html=True)
     if absent:
         st.markdown(f'<div class="empty" style="margin-top:10px">Not working {"in this period" if MULTI else "today"}: '
-                    + " · ".join(f"<b>{E(a)}</b>" for a in absent) + '</div>', unsafe_allow_html=True)
+                    + " · ".join(f"<b>{E(a)}</b>" + (f' <span class="pgap">{len(PENDING[a])} pending</span>' if PENDING.get(a) else "") for a in absent)
+                    + '</div>', unsafe_allow_html=True)
     st.markdown('<div class="note" style="margin-top:8px">Hover a ball to see the insurance, EMR number, items and runs.</div>',
                 unsafe_allow_html=True)
 
@@ -2047,6 +2092,31 @@ def _email_html(only=None, safe=False):
         return (f'<table {T}><tr><td bgcolor="{bg}" style="background:{bg};color:{fg};border:1px solid {fg};border-radius:12px;'
                 f'padding:4px 10px;font:bold 12.5px Arial,sans-serif;">{t}</td></tr></table>')
 
+    def pend_stat(n):
+        if not n:
+            return stat(0, "Pending")
+        return (f'<td width="14%" bgcolor="#FFF3D6" align="center" style="background:#FFF3D6;border:2px solid #E0A526;border-radius:10px;padding:10px 4px;">'
+                f'<div style="font:bold 22px Arial,sans-serif;color:#9A6200;">{n}</div>'
+                f'<div style="font-size:10px;color:#9A6200;font-weight:bold;letter-spacing:1px;text-transform:uppercase;padding-top:4px;">Pending</div></td>')
+
+    def pend_balls(doc):
+        ps = PENDING.get(doc, [])
+        if not ps:
+            return ""
+        c_ = ('<td width="18" height="18" style="width:18px;height:18px;border-radius:50%;text-align:center;font:bold 9px Arial,sans-serif;'
+              'color:#9A6200;background:#ffffff;border:2px dashed #E0A526;line-height:16px;">P</td>')
+        return f'<table {T.replace("cellspacing=\"0\"", "cellspacing=\"4\"")} style="margin-top:2px;"><tr>' + c_ * len(ps) + '</tr></table>'
+
+    def pend_email_line(doc, d):
+        ps = PENDING.get(doc, [])
+        if not ps:
+            return ""
+        chips_ = " ".join(f'<span style="display:inline-block;background:#ffffff;border:1px solid #F1D79A;border-radius:6px;padding:0 7px;font-weight:bold;white-space:nowrap;">{E(k_)} {n_}</span>'
+                          for k_, n_ in pending_counts(doc))
+        return (f'<div style="background:#FFF8E6;border:1px solid #F1D79A;border-radius:10px;padding:8px 12px;font-size:12.5px;color:#6B4A00;margin-top:8px;line-height:1.9;">'
+                f'&#9203; <b style="color:#9A6200;">{len(ps)} pending</b> (registered, file not closed yet): {chips_}<br>'
+                f'Registered {int(d["Balls"]) + len(ps)} = {int(d["Balls"])} seen + {len(ps)} pending</div>')
+
     def gap_stat(done, target, label):
         t, ok = gap(done, target)
         fg, bg = ("#1E7A45", "#E2F3E8") if ok else ("#B3261E", "#FBE4E1")
@@ -2347,6 +2417,7 @@ def _email_html(only=None, safe=False):
                 + stat(int(d["Follow-ups"]), "Free follow-ups")) if safe else
                (stat(f'{d["Balls"]}<span style="font-size:13px;color:{MUT};">/{int(d["Balls target"])}</span>', "Balls") + stat(d["Dots"], "Dots") + stat(d["Referrals"], "Referral", GREY)
                 + stat(d["4s"], "4s", FOUR) + stat(d["6s"], "6s", SIX) + stat(d["Scoring"], "Scoring")))
+            + (pend_stat(len(PENDING.get(key, []))) if regs else "")
             + '</tr></table>'
             + ("" if safe else
                f'<table {T.replace("cellspacing=\"0\"", "cellspacing=\"6\"")} width="100%" style="margin:0 -6px 4px;"><tr>'
@@ -2357,8 +2428,9 @@ def _email_html(only=None, safe=False):
                + (f'No doctor in this place yet (Dr. Mahedi left). Each day it stays empty the clinic misses <b>{int(d["Balls target"])} patients</b> and <b>{fmt(d["Runs target (day)"])}</b> revenue.'
                   if d.get("Vacancy") else "No patients in this report.") + '</div>'
                if not vs else
-               f'<div style="padding:8px 0 6px;">{day_chips_html(vs, "(FM)" in str(d["Doctor"]), money_=not safe, email=True) if MULTI else balls(vs)}</div>'
+               f'<div style="padding:8px 0 6px;">{day_chips_html(vs, "(FM)" in str(d["Doctor"]), money_=not safe, email=True) if MULTI else balls(vs)}{pend_balls(key)}</div>'
                f'<div style="border-top:1px solid {LINE};padding-top:8px;">{chips(vs)}</div>')
+            + pend_email_line(key, d)
             + (f'<div style="font-size:13px;color:{MUT};padding-top:6px;">{ref_line}</div>' if ref_line else "")
             + (f'<div style="font-size:13px;color:{MUT};padding-top:6px;">Free follow-ups: <b>{int(d["Follow-ups"])}</b> (no bill, counted in dots)</div>' if d.get("Follow-ups") and not safe else "")
             + ((lambda r: (f'<table {T} width="100%" style="margin-top:8px;" cellspacing="6"><tr>'
@@ -2534,6 +2606,9 @@ with tab_cash:
     _scope = st.radio("Show", ["Day / week on screen", "Whole report (month to date)"], horizontal=True, key="cash_scope")
     _src = visits if _scope.startswith("Day") else all_visits
     _names = {(r_["emr"], r_["date"]): r_.get("name", "") for r_ in (regs or [])}
+    if not hasattr(L, "company_name"):
+        st.error("The app is still using an older emc_logic.py. Make sure the new emc_logic.py is in the repo root, then press Reboot once in Manage app.")
+        st.stop()
     _comp = {(r_["emr"], r_["date"]): L.company_name(r_.get("employer", "")) for r_ in (regs or []) if r_.get("cash")}
     _comp_list = sorted({_comp.get((v_.get("emr", ""), v_["date"]), "No company") for v_ in _src if v_.get("cash") and not v_.get("fu")},
                         key=lambda c_: (c_ != "Tirhal", c_ == "No company", c_))
