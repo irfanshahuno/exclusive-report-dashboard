@@ -46,7 +46,8 @@ MED_OTHER = {"A54-5631-01796-01": 2.99, "B62-2849-02488-01": 2.6, "F13-3258-0378
              "F68-5480-05000-01": 1.32, "G05-4021-13346-03": 8.8, "H21-0927-01181-01": 1.2, "H21-4013-04300-01": 36.0,
              "H21-4261-03760-01": 0.9, "H21-4745-02881-01": 4.6, "K57-4621-00881-01": 4.5, "K57-4867-05178-01": 4.5,
              "O62-5653-04308-01": 12.0}
-OWN_TARIFF = ("ALMADALLAH",)   # payers with their own discounted tariff - not used as the reference price
+OWN_TARIFF = ("ALMADALLAH",)
+PHARMACY_NOT_COVERED = ("Oman Insurance",)   # insurers Excellent Pharmacy has no contract with: left out of pharmacy capture   # payers with their own discounted tariff - not used as the reference price
 
 # Deck lab prices (insurance money, after copay and lab company share) - used for non-Daman labs billed at 0 and cash
 DECK_LAB = {"85025": 18.58, "86140": 12.61, "81001": 7.30, "80051": 23.89, "80061": 43.13, "83036": 23.22,
@@ -363,7 +364,7 @@ def read_registration(file_bytes, filename=""):
                     "fm": "FAMILY" in g(r, "DEPARTMENT").upper(), "visit_type": g(r, "VISIT TYPE").upper(),
                     "insurance": g(r, "INSURANCE NAME"), "cash": g(r, "BILL TYPE").upper() == "CASH",
                     "date": g(r, "REG:DATE")[:10], "name": g(r, "NAME"), "status": g(r, "STATUS").upper(), "card": g(r, "CARD NO").upper(),
-                    "employer": g(r, "EMPLOYER NAME")})
+                    "employer": g(r, "EMPLOYER NAME"), "mobile": g(r, "MOBILE")})
     return out
 
 
@@ -553,6 +554,7 @@ def pharmacy_capture(visits, claims, regs, dates):
         if r.get("card"):
             by_card.setdefault(r["card"], []).append(r)
     vis = {(v.get("emr", ""), v["date"]): v for v in visits if not v.get("fu")}
+    reg_by_key = {(r["emr"], r["date"]): r for r in regs}
     filled, late, unmatched, not_emc, emc_all = {}, [], [], [], []
     day_set = set(days)
     last = max(days, key=_k) if days else ""
@@ -576,7 +578,8 @@ def pharmacy_capture(visits, claims, regs, dates):
             filled.setdefault((reg["emr"], reg["date"]), []).append(c)
         if sold_now and reg["date"] not in day_set:
             late.append(c)
-    base = [v for v in visits if v["date"] in days and not v.get("fu") and not v.get("cash")]
+    base = [v for v in visits if v["date"] in days and not v.get("fu") and not v.get("cash")
+            and v["insurance"] not in PHARMACY_NOT_COVERED]
     sold = [c for c in emc_all if c["date"] in day_set]
     month = [c for c in emc_all if last and c["date"][3:] == last[3:] and _k(c["date"]) <= _k(last)]
     out = {"mode": "claims", "date": ", ".join(sorted(days, key=_k)) or ", ".join(sorted(rx_days, key=_k)),
@@ -609,13 +612,24 @@ def pharmacy_capture(visits, claims, regs, dates):
         d["doctor"] = d["name"]
         d["cash"] = sum(1 for v in shown if v["doctor"] == d["name"] and v.get("cash") and not v.get("fu"))
         d["fu"] = sum(1 for v in shown if v["doctor"] == d["name"] and v.get("fu"))
+        d["nc"] = sum(1 for v in shown if v["doctor"] == d["name"] and not v.get("fu") and not v.get("cash")
+                      and v["insurance"] in PHARMACY_NOT_COVERED)
     out["visits_n"] = len(shown)
     out["cash_n"] = sum(1 for v in shown if v.get("cash") and not v.get("fu"))
+    out["nc_n"] = sum(1 for v in shown if not v.get("fu") and not v.get("cash") and v["insurance"] in PHARMACY_NOT_COVERED)
+    out["nc_label"] = " / ".join(PHARMACY_NOT_COVERED)
     out["fu_n"] = sum(1 for v in shown if v.get("fu"))
     out["insurers"] = roll(lambda v: v["insurance"], lambda v: v["insurance"])
     for v in base:
         if (v.get("emr", ""), v["date"]) not in filled:
-            out["lost"].append({"doctor": v["doctor"], "insurance": v["insurance"], "emr": v.get("emr", ""), "date": v["date"]})
+            r_ = reg_by_key.get((v.get("emr", ""), v["date"]), {})
+            meds = [item_name(c["code"], c["name"]) + (f' ×{int(c["qty"])}' if c.get("qty", 1) > 1 else "")
+                    for c in v["lines"] if c["type"] == "MEDICINES"]
+            serv = [item_name(c["code"], c["name"]) for c in v["lines"] if c["type"] in ("LAB", "RADIOLOGY", "PROCEDURE")
+                    and c["code"] not in SKIP_SCORING]
+            out["lost"].append({"date": v["date"], "doctor": v["doctor"], "patient": r_.get("name", ""), "emr": v.get("emr", ""),
+                                "mobile": r_.get("mobile", ""), "insurance": v["insurance"], "invoice": v["inv"],
+                                "medicines": " · ".join(meds) or "none on EMC bill", "services": " · ".join(serv) or "consultation only"})
     t = {"PATIENTS WITH RX": float(len(base)), "FILLED AT PHARMACY": float(sum(1 for v in base if (v.get("emr", ""), v["date"]) in filled)),
          "MEDICINES PRESCRIBED": 0.0, "MEDICINES GIVEN": float(sum(c["meds"] for cs in filled.values() for c in cs)), "MISSED VALUE": 0.0}
     out["totals"] = t
