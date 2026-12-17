@@ -1559,8 +1559,8 @@ with tab_rx:
         if rx["lost"]:
             st.markdown(f'<div class="sec">Not filled / pending – insured patients with no pharmacy claim ({len(rx["lost"])})</div>', unsafe_allow_html=True)
             st.dataframe(pd.DataFrame(rx["lost"]).rename(columns={"doctor": "Doctor", "insurance": "Insurance", "emr": "EMR", "date": "Date",
-                                                                 "patient": "Patient", "mobile": "Mobile"})
-                         [["Doctor", "Patient", "Mobile", "Insurance", "EMR", "Date"]]
+                                                                 "patient": "Patient", "mobile": "Mobile", "company": "Company"})
+                         [["Doctor", "Patient", "Mobile", "Company", "Insurance", "EMR", "Date"]]
                          .sort_values(["Doctor", "Insurance"]), hide_index=True, width="stretch")
         if rx["late"]:
             _lt = pd.DataFrame(rx["late"])
