@@ -3,9 +3,11 @@
 Page of the exclusive-report-dashboard app (emc_logic.py sits in the repo root).
 Upload the raw HIS ProcedureDetails report; it is corrected, scored ball by ball and can be emailed to management.
 """
+import hmac
 import html as _h
 import os
 import sys
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -26,6 +28,37 @@ except Exception:  # noqa: BLE001
     pass
 
 st.set_page_config(page_title="EMC Revenue Scorecard", page_icon="🏏", layout="wide")
+
+
+# ---------------------------------------------------------------- password
+def _require_password():
+    """Stop the page until the SCORECARD_PASSWORD from the app's Secrets is entered.
+
+    The password is never kept in the code. If it is missing from Secrets the page stays locked.
+    """
+    if st.session_state.get("_scorecard_ok"):
+        return
+    try:
+        expected = str(st.secrets.get("SCORECARD_PASSWORD", "")).strip()
+    except Exception:  # noqa: BLE001  no secrets file
+        expected = ""
+    st.title("EMC Revenue Scorecard")
+    if not expected:
+        st.error("This page is locked. Add SCORECARD_PASSWORD in the app's Settings > Secrets to open it.")
+        st.stop()
+    with st.form("scorecard_login"):
+        entered = st.text_input("Password", type="password", autocomplete="current-password")
+        submitted = st.form_submit_button("Open", type="primary")
+    if submitted:
+        if hmac.compare_digest(entered.strip().encode(), expected.encode()):
+            st.session_state["_scorecard_ok"] = True
+            st.rerun()
+        time.sleep(2)  # slow down guessing
+        st.error("Wrong password. Please try again.")
+    st.stop()
+
+
+_require_password()
 
 # ---------------------------------------------------------------- style
 st.markdown("""
