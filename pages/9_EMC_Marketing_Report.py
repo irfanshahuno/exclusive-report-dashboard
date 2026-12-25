@@ -5,12 +5,14 @@ Shows which companies and camps the patients come from: today, month so far, gro
 Marketing team sees patient counts only; management also sees revenue per company.
 """
 import difflib
+import hmac
 import html as _h
 import io
 import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -22,6 +24,37 @@ for _p in (Path(__file__).resolve().parent, Path(__file__).resolve().parents[1])
         sys.path.insert(0, str(_p))
 
 st.set_page_config(page_title="EMC Marketing Report", page_icon="📣", layout="wide")
+
+
+# ---------------------------------------------------------------- password
+def _require_password():
+    """Stop the page until the MARKETING_PASSWORD from the app's Secrets is entered.
+
+    The password is never kept in the code. If it is missing from Secrets the page stays locked.
+    """
+    if st.session_state.get("_marketing_ok"):
+        return
+    try:
+        expected = str(st.secrets.get("MARKETING_PASSWORD", "")).strip()
+    except Exception:  # noqa: BLE001  no secrets file
+        expected = ""
+    st.title("EMC Marketing Report")
+    if not expected:
+        st.error("This page is locked. Add MARKETING_PASSWORD in the app's Settings > Secrets to open it.")
+        st.stop()
+    with st.form("marketing_login"):
+        entered = st.text_input("Password", type="password", autocomplete="current-password")
+        submitted = st.form_submit_button("Open", type="primary")
+    if submitted:
+        if hmac.compare_digest(entered.strip().encode(), expected.encode()):
+            st.session_state["_marketing_ok"] = True
+            st.rerun()
+        time.sleep(2)  # slow down guessing
+        st.error("Wrong password. Please try again.")
+    st.stop()
+
+
+_require_password()
 UAE = timezone(timedelta(hours=4))
 E = lambda s: _h.escape(str(s))                                        # noqa: E731
 
